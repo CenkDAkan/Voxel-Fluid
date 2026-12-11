@@ -85,7 +85,10 @@ namespace NAADF.World.Data
         private StructuredBuffer sealedLabelBuffer, sealedStatusBuffer, sealedSumsBuffer;
         private IndirectDrawBuffer dispatchArgsBuffer;
         private StructuredBuffer fillOutTotalBuffer, fillOutScaledBuffer, fillInTotalBuffer, fillRawBuffer, fillStatusBuffer;
-        private StructuredBuffer ledgerBuffer, brickLedgerBuffer, brickSummaryBuffer, visibleMaskBuffer;
+        private StructuredBuffer ledgerBuffer, brickLedgerBuffer, brickSummaryBuffer, visibleMaskBuffer, shadeMapBuffer;
+        private StructuredBuffer pushBuffer;
+        private int[] pushUpload = new int[0];
+        private int pushCapacity = 0;
         private StructuredBuffer sourceBuffer, previousSourceBuffer;
         private int sourceCapacity = 0;
 
@@ -140,6 +143,7 @@ namespace NAADF.World.Data
 
         private const int logEveryTicks = 125;
         private readonly StageStatistics gravityStatistics = new StageStatistics { name = "Gravity", tolerance = 1e-6f };
+        private readonly StageStatistics pushStatistics = new StageStatistics { name = "Push", tolerance = 1e-6f };
         private readonly StageStatistics advectStatistics = new StageStatistics { name = "AdvectVelocity", tolerance = 1e-4f, comparesState = true };
         private readonly StageStatistics sourceStatistics = new StageStatistics { name = "Sources", tolerance = 1e-6f, comparesState = true };
         private readonly StageStatistics projectStatistics = new StageStatistics { name = "Project", tolerance = 1e-3f, comparesState = true };
@@ -235,6 +239,7 @@ namespace NAADF.World.Data
             brickLedgerBuffer = CreateBuffer(typeof(float), slotCapacity * LedgerSize);
             brickSummaryBuffer = CreateBuffer(typeof(uint), slotCapacity);
             visibleMaskBuffer = CreateBuffer(typeof(uint), gridCells / 32);
+            shadeMapBuffer = CreateBuffer(typeof(uint), gridCells / 4);
 
             brickInfoUpload = new int[slotCapacity * 4];
             byteUpload = new uint[gridCells / 4];
@@ -475,6 +480,25 @@ namespace NAADF.World.Data
             return true;
         }
 
+        // Fills in one byte per cell (4 cells per element, in cell index order) with the shade SparseFluidHandler.FlowShade gives every tracked cell
+        // Returns false without doing so when the grid holds the current cells, which the caller can then read itself
+        public bool ReadShadeMap(uint[] target, float timeA, float timeB, float weightA, float foamSpeed)
+        {
+            if (cellCapacity == 0 || state.cpuCurrent || face[0].cpuCurrent || face[1].cpuCurrent || face[2].cpuCurrent)
+                return false;
+
+            BindBuffers();
+            effect.Parameters["flowTimeA"].SetValue(timeA);
+            effect.Parameters["flowTimeB"].SetValue(timeB);
+            effect.Parameters["flowWeightA"].SetValue(weightA);
+            effect.Parameters["flowFoamSpeed"].SetValue(foamSpeed);
+            effect.Parameters["shadeMap"].SetValue(shadeMapBuffer);
+            int elements = slots * (SparseFluidGrid.BrickCells / 4);
+            Dispatch("BuildShadeMap", (elements + 63) / 64);
+            shadeMapBuffer.GetData(target, 0, elements);
+            return true;
+        }
+
         // Hands the whole state back to the grid, so that it may be changed there
         public void Release()
         {
@@ -618,6 +642,10 @@ namespace NAADF.World.Data
                 Stage(gravityStatistics, Arrays.State, Arrays.Faces, 0,
                     () => Dispatch("ApplyGravity", slots),
                     () => solver.ApplyGravity(dt));
+            if (PreparePush(dt))
+                Stage(pushStatistics, Arrays.State, Arrays.Faces, 0,
+                    () => Dispatch("ApplyPush", slots),
+                    () => solver.ApplyPush(dt));
             start = AddStageTime(1, start);
 
             Stage(advectStatistics, Arrays.None, Arrays.Faces | Arrays.State, StatePresent, AdvectVelocityKernels, () => solver.AdvectVelocity(dt));
@@ -813,6 +841,40 @@ namespace NAADF.World.Data
         }
 
         // Makes sure the bricks the sources touch exist and lists the cells for the source kernel. false when there is nothing to do
+        // Uploads the solver's push regions with this tick's velocity change; false when there are none
+        private bool PreparePush(float dt)
+        {
+            int count = solver.pushRegions.Count;
+            if (count == 0)
+                return false;
+            if (pushBuffer == null || count > pushCapacity)
+            {
+                pushBuffer?.Dispose();
+                pushCapacity = Math.Max(count, 4);
+                pushBuffer = CreateUploadBuffer(typeof(int), pushCapacity * 12);
+                pushUpload = new int[pushCapacity * 12];
+            }
+            for (int r = 0; r < count; r++)
+            {
+                SparseFluidSolver.PushRegion region = solver.pushRegions[r];
+                int entry = r * 12;
+                pushUpload[entry] = region.min.X;
+                pushUpload[entry + 1] = region.min.Y;
+                pushUpload[entry + 2] = region.min.Z;
+                pushUpload[entry + 3] = region.max.X;
+                pushUpload[entry + 4] = region.max.Y;
+                pushUpload[entry + 5] = region.max.Z;
+                pushUpload[entry + 6] = BitConverter.SingleToInt32Bits(region.acceleration.X * dt);
+                pushUpload[entry + 7] = BitConverter.SingleToInt32Bits(region.acceleration.Y * dt);
+                pushUpload[entry + 8] = BitConverter.SingleToInt32Bits(region.acceleration.Z * dt);
+                pushUpload[entry + 9] = BitConverter.SingleToInt32Bits(region.maxSpeed);
+            }
+            pushBuffer.SetData(pushUpload, 0, pushCapacity * 12);
+            effect.Parameters["pushRegions"].SetValue(pushBuffer);
+            effect.Parameters["pushRegionCount"].SetValue(count);
+            return true;
+        }
+
         private bool PrepareSources(IReadOnlyList<SparseFluidSolver.Source> sources)
         {
             sourceCount = 0;
@@ -1095,6 +1157,7 @@ namespace NAADF.World.Data
             brickLedgerBuffer?.Dispose();
             brickSummaryBuffer?.Dispose();
             visibleMaskBuffer?.Dispose();
+            shadeMapBuffer?.Dispose();
         }
 
         // Hands the state back to the grid and frees all GPU buffers
@@ -1104,6 +1167,9 @@ namespace NAADF.World.Data
             DisposeBuffers();
             sourceBuffer?.Dispose();
             previousSourceBuffer?.Dispose();
+            pushBuffer?.Dispose();
+            pushBuffer = null;
+            pushCapacity = 0;
             cellCapacity = 0;
         }
     }

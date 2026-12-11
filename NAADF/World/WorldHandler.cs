@@ -21,6 +21,7 @@ namespace NAADF.World
         public Point3 worldSizeToUseInWorldGenSegments = new Point3(16, 2, 16);
         private uint testFloorTypeRenderIndex;
         private bool testFloorTypeRegistered = false;
+        public bool waterfallSceneLoaded { get; private set; }
 
         public WorldHandler()
         {
@@ -80,9 +81,32 @@ namespace NAADF.World
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
             ResetEditStateForRegeneration();
             worldData.GenerateWorld(new WorldGeneratorEmpty());
+            waterfallSceneLoaded = false;
 
             WorldRender.camera.SetPos(new Vector3(flatSceneAnchor.X, flatSceneAnchor.Y + 40, flatSceneAnchor.Z));
             WorldRender.camera.SetDir(Vector3.UnitZ);
+        }
+
+        // An empty world holding only the reference thesis's waterfall terrain (WaterfallScene), seen from the reference camera
+        public void LoadWaterfallScene()
+        {
+            LoadEmptyTestScene();
+            EnsureTestFloorTypeRegistered();
+
+            Point3 origin = WaterfallScene.Origin;
+            for (int box = 0; box < WaterfallScene.ObstacleMin.Length; box++)
+            {
+                Point3 min = WaterfallScene.ObstacleMin[box], max = WaterfallScene.ObstacleMax[box];
+                for (int x = min.X; x <= max.X; x++)
+                    for (int y = min.Y; y <= max.Y; y++)
+                        for (int z = min.Z; z <= max.Z; z++)
+                            CarveTestFloorVoxel(origin + new Point3(x, y, z));
+            }
+            worldData.editingHandler.processChunks(false);
+            waterfallSceneLoaded = true;
+
+            WorldRender.camera.SetPos(new Vector3(origin.X, origin.Y, origin.Z) + WaterfallScene.CameraPosition);
+            WorldRender.camera.SetDir(Vector3.Normalize(WaterfallScene.CameraDirection));
         }
 
         // Goes back to the default oasis scene
@@ -91,6 +115,7 @@ namespace NAADF.World
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
             ResetEditStateForRegeneration();
             LoadModelScene("Content\\oasis.cvox");
+            waterfallSceneLoaded = false;
 
             WorldRender.camera.SetPos(new Vector3(500, 200, 40));
         }

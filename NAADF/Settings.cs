@@ -127,6 +127,14 @@ namespace NAADF
             }
             ImGuiCommon.HelperIcon("Reloads the original oasis.cvox terrain and resets the fluid mode below to None.", 500);
 
+            ImGui.SameLine();
+            if (ImGui.Button("Load waterfall scene"))
+            {
+                App.worldHandler.LoadWaterfallScene();
+                mode = FluidSimulationMode.None;
+            }
+            ImGuiCommon.HelperIcon("An empty world with only the reference thesis's waterfall terrain: a channel between two banks ending in a cliff, seen from the reference camera. Dense Eulerian then runs the reference's own waterfall simulation, Sparse Eulerian feeds the same channel from the reference's source strips. Resets the fluid mode below to None.", 500);
+
             if (ImGui.BeginCombo("Fluid simulation", mode.ToString()))
             {
                 foreach (FluidSimulationMode curMode in Enum.GetValues(typeof(FluidSimulationMode)))
@@ -142,9 +150,49 @@ namespace NAADF
                 }
                 ImGui.EndCombo();
             }
-            ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario. Sparse Eulerian starts empty: P drops a blob, T and J place emitters.", 500);
+            ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario. Sparse Eulerian starts empty (in the waterfall scene: with the waterfall inflow on): P drops a blob, T and J place emitters.", 500);
 
-            if (mode == FluidSimulationMode.DenseEulerian)
+            if (mode == FluidSimulationMode.DenseEulerian || mode == FluidSimulationMode.SparseEulerian)
+            {
+                FluidBenchmark benchmark = App.worldHandler.worldData.fluidBenchmark;
+                ImGui.Checkbox("Benchmark log", ref benchmark.enabled);
+                ImGuiCommon.HelperIcon("Measures Dense and Sparse Eulerian the same way, from outside their handlers. Once a second: frames and ticks per second, wall-clock ms per frame of the fluid update (simulation, GPU waits, readbacks, voxel edits; average and max), ms per frame of the engine's upload of the edited chunks, drawn cells and simulated cells (dense: the whole domain, sparse: tracked cells). Turn the mode's own logging off while measuring.", 500);
+                ImGui.SameLine();
+                ImGui.Checkbox("Write CSV", ref benchmark.writeCsv);
+                ImGuiCommon.HelperIcon("Also writes the benchmark lines to benchmarks/<scene>_<mode>_<time>.csv next to the executable, one file per run.", 500);
+                if (benchmark.lastCsvPath != null)
+                    ImGui.TextDisabled(benchmark.lastCsvPath);
+            }
+
+            if (mode == FluidSimulationMode.SparseEulerian && App.worldHandler.waterfallSceneLoaded)
+            {
+                ImGui.Checkbox("Waterfall inflow", ref App.worldHandler.worldData.sparseFluidHandler.waterfallInflow);
+                ImGuiCommon.HelperIcon("The reference waterfall's three source strips on the channel floor, held full and flowing along the channel. On when Sparse Eulerian is selected in the waterfall scene.", 500);
+                SparseFluidHandler waterfall = App.worldHandler.worldData.sparseFluidHandler;
+                ImGui.SliderFloat("Inflow speed", ref waterfall.waterfallInflowSpeed, 5f, 62f);
+                ImGuiCommon.HelperIcon("Voxels per second the source strips hold. Above 31 (half a cell per tick, the solver's speed limit) only the source cells themselves move faster.", 500);
+                ImGui.Checkbox("Channel push", ref waterfall.waterfallPush);
+                ImGuiCommon.HelperIcon("Like the reference, accelerates all water in the channel (and up to 8 voxels above its banks) along +Z every tick, so it runs as a thin fast sheet instead of filling the channel as a pond.", 500);
+                ImGui.SliderFloat("Push acceleration", ref waterfall.waterfallPushAcceleration, 0f, 200f, "%.0f");
+                ImGuiCommon.HelperIcon("Voxels/s per second added along the channel, until the water reaches the push speed.", 500);
+                ImGui.Checkbox("Push to inflow speed", ref waterfall.waterfallPushMatchesInflow);
+                ImGuiCommon.HelperIcon("The push drives the water up to the inflow speed (at most 31), so it never slows down in the channel and its surface stays flat. Off, the push speed below is used; a push speed below the inflow speed makes the water slow down and pile up towards the lip, which shows as voxel steps.", 500);
+                if (!waterfall.waterfallPushMatchesInflow)
+                {
+                    ImGui.SliderFloat("Push speed", ref waterfall.waterfallPushSpeed, 1f, 31f, "%.1f");
+                    ImGuiCommon.HelperIcon("Speed in voxels/s the push drives the channel's water up to.", 500);
+                }
+                ImGui.Checkbox("Flow shading", ref waterfall.flowShading);
+                ImGuiCommon.HelperIcon("Shades come from a pattern carried along by the water's velocity, so the stream visibly moves. Off, every cell keeps a random shade.", 500);
+            }
+
+            if (mode == FluidSimulationMode.DenseEulerian && App.worldHandler.worldData.denseFluidHandler.WaterfallActive)
+            {
+                ImGui.Text("Reference waterfall: 120^3 domain, the reference's own kernels and scene settings");
+                ImGui.Checkbox("Log waterfall timings", ref App.worldHandler.worldData.denseFluidHandler.logWaterfall);
+                ImGuiCommon.HelperIcon("Once a second: ticks and frames, per-frame milliseconds for submitting the ticks (step), waiting for the GPU and reading the drawn cells back (read) and writing changed voxels (apply), drawn cell count and total/peak density. The density readback for the totals costs a few milliseconds once a second.", 500);
+            }
+            else if (mode == FluidSimulationMode.DenseEulerian)
             {
                 ImGui.Checkbox("Enable dense gravity", ref App.worldHandler.worldData.denseFluidHandler.enableGravity);
                 ImGuiCommon.HelperIcon("Off by default: a freshly placed domain starts suspended so diffusion's spreading effect can be checked in isolation, without racing the still-unimplemented floor-resting behavior at low framerates. Check this to let it fall.", 500);
@@ -209,7 +257,9 @@ namespace NAADF
 
                 ImGui.Separator();
                 ImGui.Checkbox("Colour variation", ref emitterHandler.colorVariation);
-                ImGuiCommon.HelperIcon("Fluid cells are drawn in random shades from deep blue to light cyan, fast-moving ones leaning to foam. Off, all fluid is drawn in plain cyan (cells already drawn keep their shade until redrawn).", 500);
+                ImGuiCommon.HelperIcon("Fluid cells are drawn in shades from deep blue to light cyan, fast-moving ones leaning to foam. Off, all fluid is drawn in plain cyan (cells already drawn keep their shade until redrawn).", 500);
+                ImGui.Checkbox("Flow shading", ref emitterHandler.flowShading);
+                ImGuiCommon.HelperIcon("Shades come from a noise pattern carried along by each cell's velocity, so moving water shows its motion even when its cells stay full. Off, each cell rolls a random shade and only changes it when it speeds up or settles, or for the shimmer.", 500);
                 ImGui.SliderFloat("Foam speed", ref emitterHandler.foamSpeed, 0f, 30f, "%.1f");
                 ImGuiCommon.HelperIcon("Speed in voxels/s above which a cell counts as fast and takes the foam shades; it changes shade when it crosses this speed.", 500);
                 ImGui.SliderFloat("Shimmer", ref emitterHandler.shimmerPerSecond, 0f, 1f, "%.2f");

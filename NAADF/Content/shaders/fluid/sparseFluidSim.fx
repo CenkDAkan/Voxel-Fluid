@@ -8,6 +8,7 @@
 #define BRICK_MASK 7
 #define BRICK_CELLS 512
 #define CELL_SHIFT 9
+#define FLOW_PATTERN_SCALE 4.0f // cells per lattice step of the flow shading pattern
 
 // Bits of a cell's state word, laid out as SparseFluidGrid.PackState writes it
 #define STATE_TRACKED 1
@@ -82,6 +83,11 @@ float velocityScale; // damping factor per tick
 float maxSpeed;
 float visibilityThreshold;
 float fastSpeedSquared; // buildFastMask: squared speed above which a cell counts as fast
+float flowTimeA;      // buildShadeMap: how far back each of the two pattern layers is traced along the velocity, in seconds
+float flowTimeB;
+float flowWeightA;    // buildShadeMap: weight of the first pattern layer, the second takes the rest
+float flowFoamSpeed;  // buildShadeMap: speed above which a cell starts leaning to the foam shades, fully at three times it
+int pushRegionCount;
 int stagnantLimit; // ticks a dim cell may go without gaining fill
 int keepSurfaceFilm; // SparseFluidSolver.keepSurfaceFilm, 0 or 1
 int donorAcceptorFill; // SparseFluidSolver.donorAcceptorFill, 0 or 1
@@ -159,6 +165,8 @@ RWStructuredBuffer<float> ledger;
 RWStructuredBuffer<float> brickLedger;  // LEDGER_SIZE entries per slot
 RWStructuredBuffer<uint> brickSummary;  // per slot, as SparseFluidGrid.SetBrickSummary reads it, plus the number of liquid cells from bit 18 on
 RWStructuredBuffer<uint> visibleMask;   // one bit per cell, 32 cells per element: tracked and above the visibility threshold
+RWStructuredBuffer<uint> shadeMap;      // one byte per cell, four cells per element: the shade buildShadeMap picked
+StructuredBuffer<int> pushRegions;      // per region: min x, y, z, max x, y, z, velocity change per tick x, y, z and maximum speed (float bits), 2 unused
 
 groupshared float sharedA[BRICK_CELLS];
 groupshared float sharedB[BRICK_CELLS];
@@ -308,6 +316,43 @@ void applyGravity(uint3 groupID : SV_GroupID, uint localIndex : SV_GroupIndex)
     int index = ((int) groupID.x << CELL_SHIFT) | (int) localIndex;
     if ((cellState[index] & (STATE_PRESENT << 1)) != 0)
         faceRwY[index] -= gravityStep;
+}
+
+// A velocity raised by dv in dv's direction, not past maxSpeed that way, and left alone when already past it (SparseFluidSolver.Pushed)
+float Pushed(float velocity, float dv, float speedLimit)
+{
+    if (dv > 0.0f && velocity < speedLimit)
+        return min(speedLimit, velocity + dv);
+    if (dv < 0.0f && velocity > -speedLimit)
+        return max(-speedLimit, velocity + dv);
+    return velocity;
+}
+
+// Accelerates the present faces of the cells inside each push region
+[numthreads(8, 8, 8)]
+void applyPush(uint3 groupID : SV_GroupID, uint3 localID : SV_GroupThreadID, uint localIndex : SV_GroupIndex)
+{
+    int slot = (int) groupID.x;
+    if (brickInfo[slot * 4 + 3] == 0)
+        return;
+    int index = (slot << CELL_SHIFT) | (int) localIndex;
+    int3 cell = int3(brickInfo[slot * 4], brickInfo[slot * 4 + 1], brickInfo[slot * 4 + 2]) * 8 + (int3) localID;
+    uint state = cellState[index];
+    for (int r = 0; r < pushRegionCount; r++)
+    {
+        int entry = r * 12;
+        int3 low = int3(pushRegions[entry], pushRegions[entry + 1], pushRegions[entry + 2]);
+        int3 high = int3(pushRegions[entry + 3], pushRegions[entry + 4], pushRegions[entry + 5]);
+        if (any(cell < low) || any(cell > high))
+            continue;
+        float speedLimit = asfloat(pushRegions[entry + 9]);
+        if ((state & STATE_PRESENT) != 0)
+            faceRwX[index] = Pushed(faceRwX[index], asfloat(pushRegions[entry + 6]), speedLimit);
+        if ((state & (STATE_PRESENT << 1)) != 0)
+            faceRwY[index] = Pushed(faceRwY[index], asfloat(pushRegions[entry + 7]), speedLimit);
+        if ((state & (STATE_PRESENT << 2)) != 0)
+            faceRwZ[index] = Pushed(faceRwZ[index], asfloat(pushRegions[entry + 8]), speedLimit);
+    }
 }
 
 // Scales every face velocity by the tick's damping factor and limits it to the maximum speed
@@ -1896,6 +1941,68 @@ void buildFastMask(uint3 globalID : SV_DispatchThreadID)
     visibleMask[element] = bits;
 }
 
+// Value in [0, 1) hashed from a lattice point (SparseFluidHandler.FlowHash)
+float FlowHash(int3 p)
+{
+    uint h = ((uint) p.x * 73856093u) ^ ((uint) p.y * 19349663u) ^ ((uint) p.z * 83492791u);
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return (float) (h & 0xFFFFFFu) / 16777216.0f;
+}
+
+// Smoothly interpolated value noise (SparseFluidHandler.FlowNoise)
+float FlowNoise(float3 p)
+{
+    float3 base = floor(p);
+    int3 i = (int3) base;
+    float3 f = p - base;
+    f = f * f * (3.0f - 2.0f * f);
+    float x00 = lerp(FlowHash(i), FlowHash(i + int3(1, 0, 0)), f.x);
+    float x10 = lerp(FlowHash(i + int3(0, 1, 0)), FlowHash(i + int3(1, 1, 0)), f.x);
+    float x01 = lerp(FlowHash(i + int3(0, 0, 1)), FlowHash(i + int3(1, 0, 1)), f.x);
+    float x11 = lerp(FlowHash(i + int3(0, 1, 1)), FlowHash(i + int3(1, 1, 1)), f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+// Shade of a cell from a noise pattern carried along its velocity, leaning to foam with speed (SparseFluidHandler.FlowShade)
+uint FlowShade(float3 cell, float3 velocity)
+{
+    float3 p = cell / FLOW_PATTERN_SCALE;
+    float3 drift = velocity / FLOW_PATTERN_SCALE;
+    float n = flowWeightA * FlowNoise(p - drift * flowTimeA) + (1.0f - flowWeightA) * FlowNoise(p - drift * flowTimeB + float3(17.3f, 5.1f, 9.7f));
+    float contrast = saturate((n - 0.5f) * 2.2f + 0.5f);
+    float foam = saturate((length(velocity) - flowFoamSpeed) / (2.0f * flowFoamSpeed));
+    return (uint) min(4.0f, contrast * 3.99f + foam * 1.5f);
+}
+
+// One thread per 4 cells: the flow shade of every tracked cell, 0 for the rest
+[numthreads(64, 1, 1)]
+void buildShadeMap(uint3 globalID : SV_DispatchThreadID)
+{
+    int element = (int) globalID.x;
+    if (element >= slotCount * (BRICK_CELLS / 4))
+        return;
+
+    uint bits = 0;
+    for (int k = 0; k < 4; k++)
+    {
+        int index = element * 4 + k;
+        if ((cellState[index] & STATE_TRACKED) == 0)
+            continue;
+        int slot = index >> CELL_SHIFT;
+        int inBrick = index & (BRICK_CELLS - 1);
+        int3 cell = int3(brickInfo[slot * 4], brickInfo[slot * 4 + 1], brickInfo[slot * 4 + 2]) * 8
+            + int3(inBrick & BRICK_MASK, (inBrick >> BRICK_SHIFT) & BRICK_MASK, inBrick >> (BRICK_SHIFT * 2));
+        float3 velocity;
+        velocity.x = (ReadFace(0, index) + ReadFace(0, NeighborCell(index, 0, -1))) * 0.5f;
+        velocity.y = (ReadFace(1, index) + ReadFace(1, NeighborCell(index, 1, -1))) * 0.5f;
+        velocity.z = (ReadFace(2, index) + ReadFace(2, NeighborCell(index, 2, -1))) * 0.5f;
+        bits |= FlowShade((float3) cell, velocity) << (8 * k);
+    }
+    shadeMap[element] = bits;
+}
+
 technique Tech0
 {
     pass ApplyGravity
@@ -2085,5 +2192,15 @@ technique Tech0
     pass BuildFastMask
     {
         ComputeShader = compile cs_5_0 buildFastMask();
+    }
+
+    pass BuildShadeMap
+    {
+        ComputeShader = compile cs_5_0 buildShadeMap();
+    }
+
+    pass ApplyPush
+    {
+        ComputeShader = compile cs_5_0 applyPush();
     }
 }

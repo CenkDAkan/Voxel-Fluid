@@ -36,6 +36,14 @@ namespace NAADF.World.Data
         public bool colorVariation = true;
         public float foamSpeed = 8f;
         public float shimmerPerSecond = 0.05f;
+
+        // With colorVariation, shades come from a noise pattern carried along by the water's velocity instead of being rolled per cell,
+        // so a steady stream of full cells still shows its motion; the pattern restarts every FlowShadePeriod seconds of simulated time,
+        // faded against a second copy half a period apart
+        public bool flowShading = true;
+        private const float FlowShadePeriod = 1f, FlowPatternScale = 4f;
+        private double flowShadeSeconds;
+        private uint[] shadeMap = new uint[0];
         private long lastApplyTimestamp;
 
         // Cells this handler has drawn as fluid, one bit per cell, held per brick of the solver's size and keyed by brick position
@@ -69,6 +77,21 @@ namespace NAADF.World.Data
 
         // Drive LogTick's finer-grained window after each seed or emitter placement
         private int ticksSinceSeed = 0;
+        public long ticks { get; private set; }
+
+        // The reference waterfall scene's inflow (WaterfallScene.AddInflowSources), on while that scene runs in this mode
+        public bool waterfallInflow;
+        public float waterfallInflowSpeed = 20f;
+
+        // The reference waterfall's push along its channel , while the inflow runs; with waterfallPushMatchesInflow
+        // it drives the water up to the inflow speed (within the solver's speed limit), otherwise up to waterfallPushSpeed
+        public bool waterfallPush = true;
+        public float waterfallPushAcceleration = 60f;
+        public bool waterfallPushMatchesInflow = true;
+        public float waterfallPushSpeed = 20f;
+
+        // Speed the channel push drives the water up to
+        public float WaterfallPushSpeed => waterfallPushMatchesInflow ? MathF.Min(waterfallInflowSpeed, SparseFluidSolver.cflMaxFraction / (physicsIntervalMs / 1000f)) : waterfallPushSpeed;
         private bool loggedFirstContact = false;
         private double volumeAtLastLog = 0.0;
 
@@ -232,7 +255,7 @@ namespace NAADF.World.Data
             HandlePlaceInput();
             HandleEmitterInput();
 
-            if (solver.Count == 0 && emitters.Count == 0 && !rainEnabled)
+            if (solver.Count == 0 && emitters.Count == 0 && !rainEnabled && !waterfallInflow)
                 return;
 
             if (gpuEnabled && gpu == null)
@@ -276,11 +299,14 @@ namespace NAADF.World.Data
                 physicsAccumulatorMs -= physicsIntervalMs;
                 float dt = physicsIntervalMs / 1000f;
                 List<SparseFluidSolver.Source> sources = BuildSources(dt);
+                BuildPushRegions();
                 if (gpuEnabled)
                     gpu.Step(dt, sources);
                 else
                     solver.Step(dt, sources);
                 ticksSinceSeed++;
+                ticks++;
+                flowShadeSeconds += dt;
                 if (loggingEnabled)
                 {
                     long logStart = Stopwatch.GetTimestamp();
@@ -601,7 +627,17 @@ namespace NAADF.World.Data
             }
             if (rainEnabled)
                 AddRaindrops(sources, dt);
+            if (waterfallInflow)
+                WaterfallScene.AddInflowSources(sources, waterfallInflowSpeed);
             return sources;
+        }
+
+        // The solver's push regions for the coming tick
+        private void BuildPushRegions()
+        {
+            solver.pushRegions.Clear();
+            if (waterfallInflow && waterfallPush)
+                WaterfallScene.AddChannelPush(solver.pushRegions, waterfallPushAcceleration, WaterfallPushSpeed);
         }
 
         // Unit step along whichever axis dominates v, with v's sign
@@ -615,6 +651,24 @@ namespace NAADF.World.Data
             return new Point3(0, 0, MathF.Sign(v.Z) >= 0 ? 1 : -1);
         }
 
+        // Starts the waterfall scene's inflow with a fresh volume ledger
+        public void StartWaterfall()
+        {
+            waterfallInflow = true;
+            ticksSinceSeed = 0;
+            ResetVolumeTracking();
+        }
+
+        // Cells currently drawn as fluid
+        public int DrawnCellCount()
+        {
+            int count = 0;
+            foreach (DrawnBrick drawn in drawnBricks.Values)
+                foreach (uint bits in drawn.bits)
+                    count += System.Numerics.BitOperations.PopCount(bits);
+            return count;
+        }
+
         // Frees the GPU simulation's buffers, when the world this handler belongs to is disposed
         public void Dispose()
         {
@@ -625,6 +679,8 @@ namespace NAADF.World.Data
         // Erases every cell and marker this handler has drawn and drops all simulation state
         public void ClearAll()
         {
+            waterfallInflow = false;
+            solver.pushRegions.Clear();
             if (drawnBricks.Count == 0 && solver.Count == 0 && emitters.Count == 0)
                 return;
             gpu?.Release();
@@ -783,6 +839,82 @@ namespace NAADF.World.Data
             }
         }
 
+        // One byte per cell of every brick slot, four cells per element: the flow shade of every tracked cell
+        private void BuildShadeMap(ref uint[] map)
+        {
+            SparseFluidGrid grid = solver.grid;
+            int elements = grid.SlotCount * (SparseFluidGrid.BrickCells / 4);
+            if (map.Length < elements)
+                map = new uint[Math.Max(elements, map.Length * 2)];
+
+            double phase = flowShadeSeconds / FlowShadePeriod;
+            float phaseA = (float)(phase - Math.Floor(phase));
+            float phaseB = (float)(phase + 0.5 - Math.Floor(phase + 0.5));
+            float timeA = phaseA * FlowShadePeriod, timeB = phaseB * FlowShadePeriod;
+            float weightA = 1f - MathF.Abs(2f * phaseA - 1f);
+            if (gpuEnabled && gpu != null && gpu.ReadShadeMap(map, timeA, timeB, weightA, foamSpeed))
+                return;
+
+            for (int element = 0; element < elements; element++)
+            {
+                uint bits = 0;
+                for (int k = 0; k < 4; k++)
+                {
+                    int index = element * 4 + k;
+                    if (grid.tracked[index] == 0)
+                        continue;
+                    Point3 cell = grid.CellPosition(index);
+                    bits |= (uint)FlowShade(new Vector3(cell.X, cell.Y, cell.Z), grid.CenterVelocity(cell), timeA, timeB, weightA, foamSpeed) << (8 * k);
+                }
+                map[element] = bits;
+            }
+        }
+
+        // Value in [0, 1) hashed from a lattice point
+        private static float FlowHash(int x, int y, int z)
+        {
+            uint h = unchecked(((uint)x * 73856093u) ^ ((uint)y * 19349663u) ^ ((uint)z * 83492791u));
+            h ^= h >> 13;
+            h = unchecked(h * 0x5bd1e995u);
+            h ^= h >> 15;
+            return (h & 0xFFFFFFu) / 16777216f;
+        }
+
+        private static float FlowLerp(float a, float b, float t) => a + t * (b - a);
+
+        // Smoothly interpolated value noise
+        private static float FlowNoise(Vector3 p)
+        {
+            float bx = MathF.Floor(p.X), by = MathF.Floor(p.Y), bz = MathF.Floor(p.Z);
+            int x = (int)bx, y = (int)by, z = (int)bz;
+            float fx = p.X - bx, fy = p.Y - by, fz = p.Z - bz;
+            fx = fx * fx * (3f - 2f * fx);
+            fy = fy * fy * (3f - 2f * fy);
+            fz = fz * fz * (3f - 2f * fz);
+            float x00 = FlowLerp(FlowHash(x, y, z), FlowHash(x + 1, y, z), fx);
+            float x10 = FlowLerp(FlowHash(x, y + 1, z), FlowHash(x + 1, y + 1, z), fx);
+            float x01 = FlowLerp(FlowHash(x, y, z + 1), FlowHash(x + 1, y, z + 1), fx);
+            float x11 = FlowLerp(FlowHash(x, y + 1, z + 1), FlowHash(x + 1, y + 1, z + 1), fx);
+            return FlowLerp(FlowLerp(x00, x10, fy), FlowLerp(x01, x11, fy), fz);
+        }
+
+        // Shade of a cell from the noise pattern traced back along its velocity by timeA and timeB, blended by weightA, leaning to foam with speed
+        private static int FlowShade(Vector3 cell, Vector3 velocity, float timeA, float timeB, float weightA, float foamSpeed)
+        {
+            Vector3 p = cell / FlowPatternScale;
+            Vector3 drift = velocity / FlowPatternScale;
+            float n = weightA * FlowNoise(p - drift * timeA) + (1f - weightA) * FlowNoise(p - drift * timeB + new Vector3(17.3f, 5.1f, 9.7f));
+            float contrast = Math.Clamp((n - 0.5f) * 2.2f + 0.5f, 0f, 1f);
+            float foam = Math.Clamp((velocity.Length() - foamSpeed) / (2f * foamSpeed), 0f, 1f);
+            return (int)MathF.Min(4f, contrast * 3.99f + foam * 1.5f);
+        }
+
+        private int MapShade(int slot, int local)
+        {
+            int index = (slot << SparseFluidGrid.CellShift) + local;
+            return (int)((shadeMap[index >> 2] >> (8 * (index & 3))) & 0xFF);
+        }
+
         // A random shade, from the fast or the calm weights
         private byte PickShade(bool fast)
         {
@@ -805,7 +937,10 @@ namespace NAADF.World.Data
             SparseFluidGrid grid = solver.grid;
             BuildVisibleMask(ref drawMask, SparseFluidSolver.visibilityThreshold + drawHysteresis);
             BuildVisibleMask(ref keepMask, SparseFluidSolver.visibilityThreshold - drawHysteresis);
-            if (colorVariation)
+            bool flow = colorVariation && flowShading;
+            if (flow)
+                BuildShadeMap(ref shadeMap);
+            else if (colorVariation)
                 BuildFastMask(ref fastMask, SparseFluidSolver.visibilityThreshold - drawHysteresis);
             bool wrote = false;
             int elementsPerBrick = SparseFluidGrid.BrickCells / 32;
@@ -835,7 +970,7 @@ namespace NAADF.World.Data
                 {
                     uint drawnBits = hasDrawn ? drawn.bits[element] : 0u;
                     uint now = drawMask[slot * elementsPerBrick + element] | (drawnBits & keepMask[slot * elementsPerBrick + element]);
-                    uint fastBits = colorVariation ? fastMask[slot * elementsPerBrick + element] : 0u;
+                    uint fastBits = colorVariation && !flow ? fastMask[slot * elementsPerBrick + element] : 0u;
                     uint changed = now ^ drawnBits;
                     while (changed != 0)
                     {
@@ -843,7 +978,7 @@ namespace NAADF.World.Data
                         changed &= changed - 1;
                         bool visible = (now & (1u << bit)) != 0;
                         bool fast = (fastBits & (1u << bit)) != 0;
-                        byte shade = colorVariation ? PickShade(fast) : (byte)PlainShade;
+                        byte shade = flow ? (byte)MapShade(slot, element * 32 + bit) : colorVariation ? PickShade(fast) : (byte)PlainShade;
                         if (!WriteCell(origin + LocalCell(element * 32 + bit), visible, shade))
                             continue;
 
@@ -869,6 +1004,25 @@ namespace NAADF.World.Data
 
                     if (!colorVariation || drawnBits == 0)
                         continue;
+
+                    // Cells that stay drawn take the pattern's shade wherever it moved on
+                    if (flow)
+                    {
+                        uint staying = now & drawnBits;
+                        while (staying != 0)
+                        {
+                            int bit = System.Numerics.BitOperations.TrailingZeroCount(staying);
+                            staying &= staying - 1;
+                            int local = element * 32 + bit;
+                            byte shade = (byte)MapShade(slot, local);
+                            if (shade == drawn.shade[local])
+                                continue;
+                            RecolorCell(origin + LocalCell(local), shade);
+                            drawn.shade[local] = shade;
+                            wrote = true;
+                        }
+                        continue;
+                    }
 
                     // Cells that stay drawn: a new shade when they became fast or calm, and now and then for one random cell with nothing drawn above it
                     uint stay = now & drawnBits;

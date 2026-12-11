@@ -114,9 +114,60 @@ namespace NAADF.World.Data
         private float visibilityThreshold = 0.5f;
         public int domainSize = 24;
 
+        // The reference waterfall scene, run instead of the domain above while the waterfall scene is loaded
+        private Effect waterfallEffect;
+        private DenseWaterfall waterfall;
+        private uint[] waterfallBands, waterfallBandsDrawn;
+        private byte[] waterfallDrawn;
+        private uint[] waterfallBandRenderIndex;
+        private int waterfallDrawnCount;
+        private float waterfallLogMs;
+        private int waterfallLogTicks, waterfallLogEdits;
+        private double waterfallStepMs, waterfallReadMs, waterfallApplyMs;
+        private float[] waterfallDensityLog;
+        public bool WaterfallActive => waterfall != null;
+        public bool logWaterfall = true;
+        private long blobTicks;
+
+        // Colours of the reference's water map bands, index = DenseWaterfall draw band
+        private static readonly Vector3[] WaterfallBandColors =
+        {
+            Vector3.Zero,
+            new Vector3(1f, 1f, 1f),
+            new Vector3(0f, 0.4f, 225f / 255f),
+            new Vector3(0f, 0.6f, 225f / 255f),
+            new Vector3(0f, 0.7f, 225f / 255f),
+            new Vector3(0f, 0.8f, 225f / 255f),
+            new Vector3(0f, 0.5f, 225f / 255f),
+            new Vector3(0f, 0.6f, 225f / 255f),
+            new Vector3(0f, 0.7f, 225f / 255f),
+            new Vector3(0f, 0.8f, 225f / 255f),
+            new Vector3(0f, 0.85f, 225f / 255f),
+            new Vector3(0f, (230f - 90f * 0.519f) / 255f, 225f / 255f),
+            new Vector3(0f, (230f - 90f * 0.656f) / 255f, 225f / 255f),
+            new Vector3(0f, (230f - 90f * 0.794f) / 255f, 225f / 255f),
+            new Vector3(0f, (230f - 90f * 0.931f) / 255f, 225f / 255f),
+        };
+
         public DenseFluidHandler(WorldData worldData)
         {
             this.worldData = worldData;
+
+            waterfallEffect = App.contentManager.Load<Effect>("shaders/fluid/denseWaterfall");
+            waterfallBandRenderIndex = new uint[WaterfallBandColors.Length];
+            for (int band = 1; band < WaterfallBandColors.Length; band++)
+            {
+                VoxelType bandType = new VoxelType
+                {
+                    ID = $"fluid_dense_waterfall_band{band}",
+                    colorBase = WaterfallBandColors[band],
+                    colorLayered = Vector3.Zero,
+                    materialBase = MaterialTypeBase.Emissive,
+                    materialLayer = MaterialTypeLayer.None,
+                    roughness = 1.0f,
+                };
+                waterfallBandRenderIndex[band] = App.worldHandler.voxelTypeHandler.ApplyVoxelType(bandType).renderIndex;
+            }
 
             fluidEffect = App.contentManager.Load<Effect>("shaders/fluid/denseFluidSim");
 
@@ -134,6 +185,12 @@ namespace NAADF.World.Data
 
         public void Update(float gameTime)
         {
+            if (waterfall != null)
+            {
+                UpdateWaterfall(gameTime);
+                return;
+            }
+
             HandlePlaceInput();
 
             if (grid == null)
@@ -151,6 +208,7 @@ namespace NAADF.World.Data
             {
                 physicsAccumulatorMs -= physicsIntervalMs;
                 StepPhysics(physicsIntervalMs / 1000f);
+                blobTicks++;
                 stepped = true;
                 stepsThisFrame++;
                 if (physicsIntervalMs <= 0f) break; // avoid an infinite loop if physicsIntervalMs is set to 0
@@ -257,7 +315,130 @@ namespace NAADF.World.Data
         // Manual K still works afterward too, though it's a no-op once a domain already exists
         public void SeedDefaultScenario()
         {
-            PlaceDomain();
+            if (App.worldHandler.waterfallSceneLoaded)
+                StartWaterfall();
+            else
+                PlaceDomain();
+        }
+
+        private void StartWaterfall()
+        {
+            waterfall = new DenseWaterfall(App.graphicsDevice, waterfallEffect);
+            waterfallBands = new uint[waterfall.drawWordCount];
+            waterfallBandsDrawn = new uint[waterfall.drawWordCount];
+            waterfallDrawn = new byte[waterfall.cellCount];
+            waterfallDrawnCount = 0;
+            waterfallDensityLog = new float[waterfall.cellCount];
+            ResetWaterfallLog();
+            Console.WriteLine($"DenseFluidHandler: reference waterfall, {waterfall.size}^3 domain at world ({WaterfallScene.Origin.X}, {WaterfallScene.Origin.Y}, {WaterfallScene.Origin.Z}).");
+        }
+
+        // Ticks run, cells drawn and cells simulated, for the benchmark log
+        public void BenchmarkCounts(out long ticks, out int drawn, out int simulated)
+        {
+            if (waterfall != null)
+            {
+                ticks = waterfall.ticks;
+                drawn = waterfallDrawnCount;
+                simulated = waterfall.cellCount;
+                return;
+            }
+            ticks = blobTicks;
+            drawn = 0;
+            simulated = cellCount;
+        }
+
+        private void ResetWaterfallLog()
+        {
+            waterfallLogMs = 0f;
+            waterfallLogTicks = waterfallLogEdits = 0;
+            waterfallStepMs = waterfallReadMs = waterfallApplyMs = 0;
+        }
+
+        // One reference step per frame like the reference (its fixed time step does not depend on the frame time), then the drawn cells follow the new density
+        private void UpdateWaterfall(float gameTime)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            waterfall.Step();
+            double stepMs = watch.Elapsed.TotalMilliseconds;
+
+            waterfall.ReadDrawBands(waterfallBands);
+            double readMs = watch.Elapsed.TotalMilliseconds;
+            waterfallLogEdits += ApplyWaterfallToWorld();
+            waterfallStepMs += stepMs;
+            waterfallReadMs += readMs - stepMs;
+            waterfallApplyMs += watch.Elapsed.TotalMilliseconds - readMs;
+            waterfallLogTicks++;
+
+            waterfallLogMs += gameTime;
+            if (waterfallLogMs >= 1000f)
+            {
+                if (logWaterfall && waterfallLogTicks > 0)
+                {
+                    waterfall.ReadDensity(waterfallDensityLog);
+                    double total = 0;
+                    float peak = 0;
+                    foreach (float d in waterfallDensityLog)
+                    {
+                        total += d;
+                        peak = Math.Max(peak, d);
+                    }
+                    Console.WriteLine($"Waterfall: tick {waterfall.ticks}, {waterfallLogTicks} ticks/s | per tick ms: step {waterfallStepMs / waterfallLogTicks:F2} read {waterfallReadMs / waterfallLogTicks:F2} apply {waterfallApplyMs / waterfallLogTicks:F2} | drawn {waterfallDrawnCount} (edits {waterfallLogEdits}) | density total {total:F0} peak {peak:F0}");
+                }
+                ResetWaterfallLog();
+            }
+        }
+
+        // Rewrites only the cells whose draw band changed; returns how many were written
+        private int ApplyWaterfallToWorld()
+        {
+            int size = waterfall.size;
+            int edits = 0;
+            for (int word = 0; word < waterfallBands.Length; word++)
+            {
+                uint packed = waterfallBands[word];
+                if (packed == waterfallBandsDrawn[word])
+                    continue;
+                waterfallBandsDrawn[word] = packed;
+
+                for (int i = 0; i < 4; i++)
+                {
+                    int index = word * 4 + i;
+                    if (index >= waterfall.cellCount)
+                        break;
+                    byte band = (byte)((packed >> (8 * i)) & 0xFF);
+                    if (band == waterfallDrawn[index])
+                        continue;
+
+                    Point3 worldVoxel = WaterfallScene.Origin + new Point3(index % size, (index / size) % size, index / (size * size));
+                    if (band != 0 && waterfallDrawn[index] == 0 && worldData.IsVoxelSolid(worldVoxel))
+                        continue;
+
+                    WriteVoxel(worldVoxel, band != 0 ? (1u << 15) | waterfallBandRenderIndex[band] : 0u);
+                    waterfallDrawnCount += (band != 0 ? 1 : 0) - (waterfallDrawn[index] != 0 ? 1 : 0);
+                    waterfallDrawn[index] = band;
+                    edits++;
+                }
+            }
+
+            if (edits > 0)
+                worldData.editingHandler.processChunks(false);
+            return edits;
+        }
+
+        private void ClearWaterfall()
+        {
+            int size = waterfall.size;
+            for (int index = 0; index < waterfallDrawn.Length; index++)
+                if (waterfallDrawn[index] != 0)
+                    WriteVoxel(WaterfallScene.Origin + new Point3(index % size, (index / size) % size, index / (size * size)), 0u);
+            worldData.editingHandler.processChunks(false);
+
+            waterfall.Dispose();
+            waterfall = null;
+            waterfallBands = waterfallBandsDrawn = null;
+            waterfallDrawn = null;
+            waterfallDensityLog = null;
         }
 
         // Erases every visible cell this handler has drawn back to air and drops the domain entirely, called by
@@ -265,6 +446,9 @@ namespace NAADF.World.Data
         // linger as ordinary solid terrain once this handler stops being updated
         public void ClearAll()
         {
+            if (waterfall != null)
+                ClearWaterfall();
+
             if (grid == null)
                 return;
 
@@ -593,14 +777,19 @@ namespace NAADF.World.Data
             if (visible && worldData.IsVoxelSolid(worldVoxel))
                 return false;
 
+            // Voxel encoding: bit 15 = "solid" flag, low 15 bits = material render index. 0 means empty/air.
+            WriteVoxel(worldVoxel, visible ? (1u << 15) | fluidTypeRenderIndex : 0u);
+            return true;
+        }
+
+        // Stages one voxel edit at an in-world position
+        private void WriteVoxel(Point3 worldVoxel, uint type)
+        {
             Point3 chunkPos = worldVoxel / 16;         // which chunk contains this voxel, in chunk-grid coordinate
             Point3 voxelPosInChunk = worldVoxel % 16;  // 0..15 on each axis, the voxel's position within the chunk
 
             uint pointer = worldData.editingHandler.getChunkDataToEdit(chunkPos);
-            // Voxel encoding: bit 15 = "solid" flag, low 15 bits = material render index. 0 means empty/air.
-            uint type = visible ? (1u << 15) | fluidTypeRenderIndex : 0u;
             worldData.editingHandler.setVoxelData(pointer, voxelPosInChunk, type);
-            return true;
         }
     }
 }

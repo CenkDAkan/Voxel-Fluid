@@ -22,6 +22,14 @@ namespace NAADF.World.Data
             public Vector3 velocity;
         }
 
+        // A box of cells (inclusive bounds) whose faces are accelerated each tick, each axis only until it reaches maxSpeed in the direction pushed
+        public struct PushRegion
+        {
+            public Point3 min, max;
+            public Vector3 acceleration;
+            public float maxSpeed;
+        }
+
         private struct Transfer
         {
             public int donor, receiver;
@@ -82,6 +90,7 @@ namespace NAADF.World.Data
 
         public bool enableGravity = true;
         public float gravityStrength = 20f;
+        public readonly List<PushRegion> pushRegions = new List<PushRegion>();
         public float velocityDampingPerSecond = 0.3f; // fraction of velocity retained per second
         public int stagnantTicksBeforeEvaporation = 150;
         public float compactionRate = 0.05f; // fraction of a liquid cell's missing fill drawn in per tick
@@ -206,6 +215,7 @@ namespace NAADF.World.Data
 
             if (enableGravity)
                 ApplyGravity(dt);
+            ApplyPush(dt);
             start = AddStageTime(1, start);
             AdvectVelocity(dt);
             start = AddStageTime(2, start);
@@ -374,6 +384,44 @@ namespace NAADF.World.Data
                 if (present[i] != 0)
                     faceY[i] -= dv;
         }
+
+        // Accelerates the present faces of the cells inside each push region, every axis towards its maxSpeed in the direction pushed
+        public void ApplyPush(float dt)
+        {
+            foreach (PushRegion region in pushRegions)
+                for (int slot = 0; slot < grid.SlotCount; slot++)
+                {
+                    if (!grid.IsSlotAllocated(slot))
+                        continue;
+                    Point3 origin = grid.SlotOrigin(slot);
+                    Point3 low = new Point3(Math.Max(region.min.X, origin.X), Math.Max(region.min.Y, origin.Y), Math.Max(region.min.Z, origin.Z));
+                    Point3 high = new Point3(Math.Min(region.max.X, origin.X + SparseFluidGrid.BrickMask), Math.Min(region.max.Y, origin.Y + SparseFluidGrid.BrickMask),
+                        Math.Min(region.max.Z, origin.Z + SparseFluidGrid.BrickMask));
+                    if (low.X > high.X || low.Y > high.Y || low.Z > high.Z)
+                        continue;
+                    for (int z = low.Z; z <= high.Z; z++)
+                        for (int y = low.Y; y <= high.Y; y++)
+                            for (int x = low.X; x <= high.X; x++)
+                            {
+                                int index = grid.CellIndex(x, y, z);
+                                for (int axis = 0; axis < 3; axis++)
+                                    if (grid.facePresent[axis][index] != 0)
+                                        grid.face[axis][index] = Pushed(grid.face[axis][index], Component(region.acceleration, axis) * dt, region.maxSpeed);
+                            }
+                }
+        }
+
+        // A velocity raised by dv in dv's direction, not past maxSpeed that way, and left alone when already past it
+        public static float Pushed(float velocity, float dv, float maxSpeed)
+        {
+            if (dv > 0f && velocity < maxSpeed)
+                return MathF.Min(maxSpeed, velocity + dv);
+            if (dv < 0f && velocity > -maxSpeed)
+                return MathF.Max(-maxSpeed, velocity + dv);
+            return velocity;
+        }
+
+        private static float Component(Vector3 v, int axis) => axis == 0 ? v.X : axis == 1 ? v.Y : v.Z;
 
         // Semi-Lagrangian: every face of every tracked cell takes the velocity found by tracing back from its center
         public void AdvectVelocity(float dt)
