@@ -10,6 +10,7 @@
 
 using ImGuiNET;
 using NAADF.Gui;
+using NAADF.Gui.Main.Debug;
 using NAADF.World.Data;
 using NAADF.World.Render;
 using System;
@@ -94,47 +95,14 @@ namespace NAADF
         private int basinFillDepth = 4;
         private float basinTopFill = 1f;
         private bool showDebugTools = false;
+        private bool showTestScenes = false;
+        private bool showEmitterSettings = false;
 
         public void RenderImGui()
         {
-            if (ImGui.Button("Load empty test scene"))
-            {
-                App.worldHandler.LoadEmptyTestScene(); // resets the world's own activeFluidMode to None internally
-                mode = FluidSimulationMode.None;        // keep this combo's displayed selection in sync with that reset
-            }
-            ImGuiCommon.HelperIcon("Regenerates the world with every voxel cleared - a genuinely blank canvas, no floor, no leftover geometry - so a controlled scene (e.g. a waterfall) can be built from scratch with the normal editing tools. Also resets the fluid mode below to None.", 500);
+            RenderScenes();
 
-            ImGui.SameLine();
-            if (ImGui.Button("Build flat floor"))
-                App.worldHandler.BuildFlatTestFloor();
-            ImGuiCommon.HelperIcon("Optional: carves a flat 128x128 reference floor at the empty scene's anchor point, for testing that wants a flat surface instead of custom-built terrain. Best used right after \"Load empty test scene\" - carves into whatever terrain is currently there otherwise.", 500);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Build pit floor"))
-                App.worldHandler.BuildPitTestFloor();
-            ImGuiCommon.HelperIcon("A 20x20 inverted (stepped) pyramid - deepest at the center, sloping up to a walled rim - for testing genuinely RESTING fluid rather than an ever-spreading film on open ground. Aim near the center when seeding so the fluid drops into the deepest point. Best used right after \"Load empty test scene\".", 500);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Build basin floor"))
-                App.worldHandler.BuildBasinTestFloor();
-            ImGuiCommon.HelperIcon("A 256x256 flat-bottomed open box with 32-voxel walls, 200 voxels straight ahead of the pit, for testing large volumes of fluid. Holds about 2.1 million cells when full. Best used right after \"Load empty test scene\".", 500);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Load oasis scene"))
-            {
-                App.worldHandler.LoadOasisScene();
-                mode = FluidSimulationMode.None;
-            }
-            ImGuiCommon.HelperIcon("Reloads the original oasis.cvox terrain and resets the fluid mode below to None.", 500);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Load waterfall scene"))
-            {
-                App.worldHandler.LoadWaterfallScene();
-                mode = FluidSimulationMode.None;
-            }
-            ImGuiCommon.HelperIcon("An empty world with only the reference thesis's waterfall terrain: a channel between two banks ending in a cliff, seen from the reference camera. Dense Eulerian then runs the reference's own waterfall simulation, Sparse Eulerian feeds the same channel from the reference's source strips. Resets the fluid mode below to None.", 500);
-
+            ImGui.SeparatorText("Simulation");
             if (ImGui.BeginCombo("Fluid simulation", mode.ToString()))
             {
                 foreach (FluidSimulationMode curMode in Enum.GetValues(typeof(FluidSimulationMode)))
@@ -150,29 +118,239 @@ namespace NAADF
                 }
                 ImGui.EndCombo();
             }
-            ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario. Sparse Eulerian starts empty (in the waterfall scene: with the waterfall inflow on): P drops a blob, T and J place emitters.", 500);
+            ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario. Sparse Eulerian starts empty (in the waterfall scene: with the waterfall inflow on, in the rainy oasis: with the rain on): P drops a blob, T and J place emitters.", 500);
 
             if (mode == FluidSimulationMode.DenseEulerian || mode == FluidSimulationMode.SparseEulerian)
+                RenderBenchmark();
+
+            if (mode == FluidSimulationMode.DenseEulerian)
+                RenderDense();
+            else if (mode == FluidSimulationMode.SparseEulerian)
+                RenderSparse();
+        }
+
+        // Scene buttons: the demo scenes on one row, the test scenes on a second one behind a checkbox
+        private void RenderScenes()
+        {
+            ImGui.SeparatorText("Scenes");
+            if (ImGui.Button("Oasis"))
             {
-                FluidBenchmark benchmark = App.worldHandler.worldData.fluidBenchmark;
-                ImGui.Checkbox("Benchmark log", ref benchmark.enabled);
-                ImGuiCommon.HelperIcon("Measures Dense and Sparse Eulerian the same way, from outside their handlers. Once a second: frames and ticks per second, wall-clock ms per frame of the fluid update (simulation, GPU waits, readbacks, voxel edits; average and max), ms per frame of the engine's upload of the edited chunks, drawn cells and simulated cells (dense: the whole domain, sparse: tracked cells). Turn the mode's own logging off while measuring.", 500);
-                ImGui.SameLine();
-                ImGui.Checkbox("Write CSV", ref benchmark.writeCsv);
-                ImGuiCommon.HelperIcon("Also writes the benchmark lines to benchmarks/<scene>_<mode>_<time>.csv next to the executable, one file per run.", 500);
-                if (benchmark.lastCsvPath != null)
-                    ImGui.TextDisabled(benchmark.lastCsvPath);
+                App.worldHandler.LoadOasisScene();
+                mode = FluidSimulationMode.None;
+            }
+            ImGuiCommon.HelperIcon("Reloads the original oasis.cvox terrain and resets the fluid mode below to None.", 500);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Rainy oasis"))
+            {
+                App.worldHandler.LoadRainyOasisScene();
+                mode = FluidSimulationMode.None;
+            }
+            ImGuiCommon.HelperIcon("The oasis under a deck of rain clouds with a dimmed sun. Sparse Eulerian rains over the whole oasis from just below the clouds. Resets the fluid mode below to None.", 500);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Waterfall"))
+            {
+                App.worldHandler.LoadWaterfallScene();
+                mode = FluidSimulationMode.None;
+            }
+            ImGuiCommon.HelperIcon("An empty world with only the reference thesis's waterfall terrain: a channel between two banks ending in a cliff, seen from the reference camera. Dense Eulerian then runs the reference's own waterfall simulation, Sparse Eulerian feeds the same channel from the reference's source strips. Resets the fluid mode below to None.", 500);
+
+            ImGui.SameLine();
+            ImGui.Checkbox("Test scenes", ref showTestScenes);
+            if (!showTestScenes)
+                return;
+
+            if (ImGui.Button("Empty world"))
+            {
+                App.worldHandler.LoadEmptyTestScene(); // resets the world's own activeFluidMode to None internally
+                mode = FluidSimulationMode.None;        // keep this combo's displayed selection in sync with that reset
+            }
+            ImGuiCommon.HelperIcon("Regenerates the world with every voxel cleared - a genuinely blank canvas, no floor, no leftover geometry. Also resets the fluid mode below to None. The floors next to it are built into it.", 500);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Flat floor"))
+                App.worldHandler.BuildFlatTestFloor();
+            ImGuiCommon.HelperIcon("Carves a flat 128x128 reference floor at the empty scene's anchor point. Best used right after \"Empty world\" - carves into whatever terrain is currently there otherwise.", 500);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Pit"))
+                App.worldHandler.BuildPitTestFloor();
+            ImGuiCommon.HelperIcon("A 20x20 inverted (stepped) pyramid - deepest at the center, sloping up to a walled rim - for testing resting fluid. Aim near the center when seeding so the fluid drops into the deepest point. Best used right after \"Empty world\".", 500);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Basin"))
+                App.worldHandler.BuildBasinTestFloor();
+            ImGuiCommon.HelperIcon("A 256x256 flat-bottomed open box with 32-voxel walls, 200 voxels straight ahead of the pit, for testing large volumes of fluid. Holds about 2.1 million cells when full; Sparse Eulerian then shows \"Fill basin\". Best used right after \"Empty world\".", 500);
+        }
+
+        private static void RenderBenchmark()
+        {
+            FluidBenchmark benchmark = App.worldHandler.worldData.fluidBenchmark;
+            ImGui.Checkbox("Benchmark log", ref benchmark.enabled);
+            ImGuiCommon.HelperIcon("Measures Dense and Sparse Eulerian the same way, from outside their handlers. Once a second: frames and ticks per second, wall-clock ms per frame of the fluid update (simulation, GPU waits, readbacks, voxel edits; average and max), ms per frame of the engine's upload of the edited chunks, drawn cells and simulated cells (dense: the whole domain, sparse: tracked cells). Turn the mode's own logging off while measuring.", 500);
+            if (!benchmark.enabled)
+                return;
+            ImGui.SameLine();
+            ImGui.Checkbox("Write CSV", ref benchmark.writeCsv);
+            ImGuiCommon.HelperIcon("Also writes the benchmark lines to benchmarks/<scene>_<mode>_<time>.csv next to the executable, one file per run.", 500);
+            if (benchmark.lastCsvPath != null)
+                ImGui.TextDisabled(benchmark.lastCsvPath);
+        }
+
+        private static void RenderDense()
+        {
+            DenseFluidHandler dense = App.worldHandler.worldData.denseFluidHandler;
+            if (dense.WaterfallActive)
+            {
+                ImGui.Text("Reference waterfall: 120^3 domain, the reference's own kernels and scene settings");
+                ImGui.Checkbox("Log waterfall timings", ref dense.logWaterfall);
+                ImGuiCommon.HelperIcon("Once a second: ticks and frames, per-frame milliseconds for submitting the ticks (step), waiting for the GPU and reading the drawn cells back (read) and writing changed voxels (apply), drawn cell count and total/peak density. The density readback for the totals costs a few milliseconds once a second.", 500);
+                return;
             }
 
-            if (mode == FluidSimulationMode.SparseEulerian && App.worldHandler.waterfallSceneLoaded)
+            ImGui.Checkbox("Enable dense gravity", ref dense.enableGravity);
+            ImGuiCommon.HelperIcon("Off by default: a freshly placed domain starts suspended so diffusion's spreading effect can be checked in isolation, without racing the still-unimplemented floor-resting behavior at low framerates. Check this to let it fall.", 500);
+            if (dense.enableGravity)
             {
-                ImGui.Checkbox("Waterfall inflow", ref App.worldHandler.worldData.sparseFluidHandler.waterfallInflow);
-                ImGuiCommon.HelperIcon("The reference waterfall's three source strips on the channel floor, held full and flowing along the channel. On when Sparse Eulerian is selected in the waterfall scene.", 500);
-                SparseFluidHandler waterfall = App.worldHandler.worldData.sparseFluidHandler;
+                ImGui.Indent();
+                ImGui.SliderFloat("Gravity strength", ref dense.gravityStrength, 0f, 100f);
+                ImGuiCommon.HelperIcon("Downward acceleration, same arbitrary unit scale as everything else here. Default (20) matches FluidHandler's sparse-particle gravity.", 500);
+                ImGui.Unindent();
+            }
+
+            ImGui.Checkbox("Enable cohesion", ref dense.enableCohesion);
+            ImGuiCommon.HelperIcon("Off by default. Curvature-driven attraction meant to counteract diffusion/advection's spreading - the thesis has no cohesion term at all, this is this project's own addition.", 500);
+            if (dense.enableCohesion)
+            {
+                ImGui.Indent();
+                ImGui.SliderFloat("Cohesion strength", ref dense.cohesionCoefficient, 0f, 200f);
+                ImGuiCommon.HelperIcon("Sigma in the CSF force formula, same arbitrary unit scale as gravity. Starting value (20) is deliberately far below the derived stability ceiling (~3900) - tune up from here.", 500);
+
+                ImGui.SliderFloat("Cohesion density strength", ref dense.cohesionDensityCoefficient, 0f, 20f);
+                ImGuiCommon.HelperIcon("Applied directly to density inside every one of diffusion's 30 Jacobi iterations, giving cohesion the same repeated access diffusion has, instead of one indirect nudge through velocity per tick. Much smaller scale than cohesion strength above - start low, unbounded growth over 30 iterations is the main risk.", 500);
+
+                ImGui.SliderInt("Curvature smooth iterations", ref dense.curvatureSmoothIterations, 0, 20);
+                ImGuiCommon.HelperIcon("How many denoising passes the density copy gets before curvature is computed from it. More passes = smoother curvature = less tick-to-tick flicker in which cells cross the visibility threshold, at the cost of blurring the actual interface it's measuring if pushed too high.", 500);
+
+                ImGui.SliderFloat("Curvature smooth blend", ref dense.curvatureSmoothBlend, 0f, 1f);
+                ImGuiCommon.HelperIcon("How much of each pass's neighbor average gets blended in (0 = no smoothing, 1 = fully replace with neighbor average each pass). Works together with the iteration count above.", 500);
+                ImGui.Unindent();
+            }
+
+            ImGui.SliderInt("Domain size", ref dense.domainSize, 4, 128);
+            ImGuiCommon.HelperIcon("Cubic domain side length. Doesn't resize the currently placed domain - click \"Replace domain\" (or reselect Dense Eulerian above) to tear down and recreate it at the new size. Large values can make the engine unresponsive.", 500);
+            ImGui.SameLine();
+            if (ImGui.Button("Replace domain"))
+                App.worldHandler.worldData.ApplyFluidSimulationMode(FluidSimulationMode.DenseEulerian);
+            ImGuiCommon.HelperIcon("Clears the current domain and places a fresh one at the size set, same as switching the mode above away and back.", 500);
+        }
+
+        private void RenderSparse()
+        {
+            SparseFluidHandler handler = App.worldHandler.worldData.sparseFluidHandler;
+
+            if (App.worldHandler.waterfallSceneLoaded)
+                RenderWaterfall(handler);
+            if (App.worldHandler.rainyOasisSceneLoaded)
+                RenderRainyOasis(handler);
+
+            ImGui.SeparatorText("Physics");
+            ImGui.Checkbox("Enable gravity", ref handler.solver.enableGravity);
+            ImGuiCommon.HelperIcon("On by default, unlike the dense arm - there's no domain-placement race to avoid here (seeding is explicit, via the P key or the scenes), and the point is watching fluid fall and settle without evaporating.", 500);
+            if (handler.solver.enableGravity)
+            {
+                ImGui.Indent();
+                ImGui.SliderFloat("Gravity strength", ref handler.solver.gravityStrength, 0f, 100f);
+                ImGuiCommon.HelperIcon("Downward acceleration, same arbitrary unit scale as the other two arms. Default (20) matches both.", 500);
+                ImGui.Unindent();
+            }
+            ImGui.SliderFloat("Velocity damping / sec", ref handler.solver.velocityDampingPerSecond, 0f, 1f);
+            ImGuiCommon.HelperIcon("Fraction of velocity retained per second (1 = no damping/frictionless, lower = more viscous). Pressure projection alone only stops motion INTO a wall (free-slip), not sliding along one - without this a settled puddle can slosh along the floor forever instead of coming to rest.", 500);
+
+            ImGui.SeparatorText("Fluid sources");
+            ImGui.Text("P = drop a blob, T = tap, J = sprinkler");
+            ImGui.Checkbox($"Emitter settings ({handler.Emitters.Count} placed)", ref showEmitterSettings);
+            ImGuiCommon.HelperIcon("Shows what new emitters start with, the list of placed emitters and the settings of the selected one.", 500);
+            if (showEmitterSettings)
+            {
+                ImGui.Indent();
+                RenderEmitterSettings(handler);
+                ImGui.Unindent();
+            }
+
+            if (!App.worldHandler.rainyOasisSceneLoaded)
+            {
+                bool rain = handler.rainEnabled;
+                if (ImGui.Checkbox("Rain", ref rain))
+                    handler.SetRain(rain);
+                ImGuiCommon.HelperIcon("Rains over a square around the ground below the point you aim at when ticking this (20 voxels in front of the camera). Untick and tick again to move it.", 500);
+                if (handler.rainEnabled)
+                {
+                    ImGui.Indent();
+                    RainSliders(handler);
+                    ImGui.SliderInt("Rain area half size", ref handler.rainHalfSize, 4, 128);
+                    ImGui.SliderInt("Rain height", ref handler.rainHeight, 5, 120);
+                    ImGuiCommon.HelperIcon("Drops appear this many voxels above the ground found when rain was switched on.", 500);
+                    ImGui.Unindent();
+                }
+            }
+
+            if (App.worldHandler.basinFloorBuilt)
+            {
+                ImGui.SliderInt("Basin fill depth", ref basinFillDepth, 1, NAADF.World.WorldHandler.basinWallHeight);
+                ImGui.SameLine();
+                if (ImGui.Button("Fill basin"))
+                {
+                    App.worldHandler.GetBasinInterior(out NAADF.Common.Point3 basinMin, out NAADF.Common.Point3 basinMax);
+                    handler.SeedBox(basinMin, new NAADF.Common.Point3(basinMax.X, basinMin.Y + basinFillDepth - 1, basinMax.Z), showDebugTools ? basinTopFill : 1f);
+                }
+                ImGuiCommon.HelperIcon("Fills the basin wall to wall with resting fluid up to the chosen depth (65,536 cells per layer).", 500);
+            }
+
+            ImGui.SeparatorText("Look");
+            ImGui.Checkbox("Colour variation", ref handler.colorVariation);
+            ImGuiCommon.HelperIcon("Fluid cells are drawn in shades from deep blue to light cyan, fast-moving ones leaning to foam. Off, all fluid is drawn in plain cyan (cells already drawn keep their shade until redrawn).", 500);
+            if (handler.colorVariation)
+            {
+                ImGui.Indent();
+                ImGui.Checkbox("Flow shading", ref handler.flowShading);
+                ImGuiCommon.HelperIcon("Shades come from a noise pattern carried along by each cell's velocity, so moving water shows its motion even when its cells stay full. Off, each cell rolls a random shade and only changes it when it speeds up or settles, or for the shimmer.", 500);
+                ImGui.SliderFloat("Foam speed", ref handler.foamSpeed, 0f, 30f, "%.1f");
+                ImGuiCommon.HelperIcon("Speed in voxels/s above which a cell counts as fast and takes the foam shades.", 500);
+                if (!handler.flowShading)
+                {
+                    ImGui.SliderFloat("Shimmer", ref handler.shimmerPerSecond, 0f, 1f, "%.2f");
+                    ImGuiCommon.HelperIcon("Share of the drawn cells that pick a new shade each second, so resting water doesn't look frozen. 0 turns it off.", 500);
+                }
+                ImGui.Unindent();
+            }
+
+            ImGui.Separator();
+            if (ImGui.Checkbox("Debugging tools", ref showDebugTools) && !showDebugTools)
+                ResetDebugTools();
+            ImGuiCommon.HelperIcon("Shows the switches for testing the simulation. Turning this off puts the diagnostic ones back to their defaults: GPU simulation on, self-check, kernel timing and logging off.", 500);
+            if (showDebugTools)
+                RenderDebugTools();
+        }
+
+        private static void RenderWaterfall(SparseFluidHandler waterfall)
+        {
+            ImGui.SeparatorText("Waterfall");
+            ImGui.Checkbox("Waterfall inflow", ref waterfall.waterfallInflow);
+            ImGuiCommon.HelperIcon("The reference waterfall's three source strips on the channel floor, held full and flowing along the channel. On when Sparse Eulerian is selected in the waterfall scene.", 500);
+            if (waterfall.waterfallInflow)
+            {
+                ImGui.Indent();
                 ImGui.SliderFloat("Inflow speed", ref waterfall.waterfallInflowSpeed, 5f, 62f);
                 ImGuiCommon.HelperIcon("Voxels per second the source strips hold. Above 31 (half a cell per tick, the solver's speed limit) only the source cells themselves move faster.", 500);
-                ImGui.Checkbox("Channel push", ref waterfall.waterfallPush);
-                ImGuiCommon.HelperIcon("Like the reference, accelerates all water in the channel (and up to 8 voxels above its banks) along +Z every tick, so it runs as a thin fast sheet instead of filling the channel as a pond.", 500);
+                ImGui.Unindent();
+            }
+            ImGui.Checkbox("Channel push", ref waterfall.waterfallPush);
+            ImGuiCommon.HelperIcon("Like the reference, accelerates all water in the channel (and up to 8 voxels above its banks) along +Z every tick, so it runs as a thin fast sheet instead of filling the channel as a pond.", 500);
+            if (waterfall.waterfallPush)
+            {
+                ImGui.Indent();
                 ImGui.SliderFloat("Push acceleration", ref waterfall.waterfallPushAcceleration, 0f, 200f, "%.0f");
                 ImGuiCommon.HelperIcon("Voxels/s per second added along the channel, until the water reaches the push speed.", 500);
                 ImGui.Checkbox("Push to inflow speed", ref waterfall.waterfallPushMatchesInflow);
@@ -182,120 +360,60 @@ namespace NAADF
                     ImGui.SliderFloat("Push speed", ref waterfall.waterfallPushSpeed, 1f, 31f, "%.1f");
                     ImGuiCommon.HelperIcon("Speed in voxels/s the push drives the channel's water up to.", 500);
                 }
-                ImGui.Checkbox("Flow shading", ref waterfall.flowShading);
-                ImGuiCommon.HelperIcon("Shades come from a pattern carried along by the water's velocity, so the stream visibly moves. Off, every cell keeps a random shade.", 500);
+                ImGui.Unindent();
             }
+        }
 
-            if (mode == FluidSimulationMode.DenseEulerian && App.worldHandler.worldData.denseFluidHandler.WaterfallActive)
+        private static void RenderRainyOasis(SparseFluidHandler handler)
+        {
+            ImGui.SeparatorText("Rainy oasis");
+            bool rain = handler.rainEnabled && handler.rainOverArea;
+            if (ImGui.Checkbox("Rain over the oasis", ref rain))
             {
-                ImGui.Text("Reference waterfall: 120^3 domain, the reference's own kernels and scene settings");
-                ImGui.Checkbox("Log waterfall timings", ref App.worldHandler.worldData.denseFluidHandler.logWaterfall);
-                ImGuiCommon.HelperIcon("Once a second: ticks and frames, per-frame milliseconds for submitting the ticks (step), waiting for the GPU and reading the drawn cells back (read) and writing changed voxels (apply), drawn cell count and total/peak density. The density readback for the totals costs a few milliseconds once a second.", 500);
+                if (rain)
+                    handler.StartAreaRain(RainyOasisScene.RainMin, RainyOasisScene.RainMax, RainyOasisScene.RainTopY);
+                else
+                    handler.SetRain(false);
             }
-            else if (mode == FluidSimulationMode.DenseEulerian)
+            ImGuiCommon.HelperIcon("Drops start just below the cloud base at random points over the whole oasis model. On when Sparse Eulerian is selected in this scene, with the scene's drop rate, size and speed; the scene also sets velocity damping to 0.9 so drops reach the solver's 31 voxels/s limit (the previous damping comes back when the mode is switched or another scene is loaded).", 500);
+            if (rain)
             {
-                ImGui.Checkbox("Enable dense gravity", ref App.worldHandler.worldData.denseFluidHandler.enableGravity);
-                ImGuiCommon.HelperIcon("Off by default: a freshly placed domain starts suspended so diffusion's spreading effect can be checked in isolation, without racing the still-unimplemented floor-resting behavior at low framerates. Check this to let it fall.", 500);
-
-                ImGui.SliderFloat("Gravity strength", ref App.worldHandler.worldData.denseFluidHandler.gravityStrength, 0f, 100f);
-                ImGuiCommon.HelperIcon("Downward acceleration, same arbitrary unit scale as everything else here. Default (20) matches FluidHandler's sparse-particle gravity.", 500);
-
-                ImGui.Checkbox("Enable cohesion", ref App.worldHandler.worldData.denseFluidHandler.enableCohesion);
-                ImGuiCommon.HelperIcon("Off by default. Curvature-driven attraction meant to counteract diffusion/advection's spreading - the thesis has no cohesion term at all, this is this project's own addition.", 500);
-
-                ImGui.SliderFloat("Cohesion strength", ref App.worldHandler.worldData.denseFluidHandler.cohesionCoefficient, 0f, 200f);
-                ImGuiCommon.HelperIcon("Sigma in the CSF force formula, same arbitrary unit scale as gravity. Starting value (20) is deliberately far below the derived stability ceiling (~3900) - tune up from here.", 500);
-
-                ImGui.SliderFloat("Cohesion density strength", ref App.worldHandler.worldData.denseFluidHandler.cohesionDensityCoefficient, 0f, 20f);
-                ImGuiCommon.HelperIcon("Applied directly to density inside every one of diffusion's 30 Jacobi iterations, giving cohesion the same repeated access diffusion has, instead of one indirect nudge through velocity per tick. Much smaller scale than cohesion strength above - start low, unbounded growth over 30 iterations is the main risk.", 500);
-
-                ImGui.SliderInt("Curvature smooth iterations", ref App.worldHandler.worldData.denseFluidHandler.curvatureSmoothIterations, 0, 20);
-                ImGuiCommon.HelperIcon("How many denoising passes the density copy gets before curvature is computed from it. More passes = smoother curvature = less tick-to-tick flicker in which cells cross the visibility threshold, at the cost of blurring the actual interface it's measuring if pushed too high.", 500);
-
-                ImGui.SliderFloat("Curvature smooth blend", ref App.worldHandler.worldData.denseFluidHandler.curvatureSmoothBlend, 0f, 1f);
-                ImGuiCommon.HelperIcon("How much of each pass's neighbor average gets blended in (0 = no smoothing, 1 = fully replace with neighbor average each pass). Works together with the iteration count above.", 500);
-
-                ImGui.SliderInt("Domain size", ref App.worldHandler.worldData.denseFluidHandler.domainSize, 4, 128);
-                ImGuiCommon.HelperIcon("Cubic domain side length. Doesn't resize the currently placed domain - click \"Replace domain\" below (or reselect Dense Eulerian above) to tear down and recreate it at the new size. Large values can make the engine unresponsive.", 500);
-
-                if (ImGui.Button("Replace domain"))
-                    App.worldHandler.worldData.ApplyFluidSimulationMode(FluidSimulationMode.DenseEulerian);
-                ImGuiCommon.HelperIcon("Clears the current domain and places a fresh one at the size set above, same as switching the mode above away and back.", 500);
+                ImGui.Indent();
+                RainSliders(handler);
+                ImGui.SliderInt("Start above ground", ref handler.rainAreaHeightAboveGround, 0, 300);
+                ImGuiCommon.HelperIcon("Drops start this many voxels above the ground (or roof) below them instead of at the cloud base; 0 starts them at the cloud base. Falling water slows to about 16 voxels/s, so a drop from the clouds is in the air for ~17 s, and every airborne drop keeps several 8^3 bricks alive: a lower start costs far less per drop.", 500);
+                ImGui.Unindent();
             }
+            ImGui.SliderFloat("Sun brightness", ref UiSkyDebug.skySunIntensity, 0.1f, 20f, "%.2f", ImGuiSliderFlags.Logarithmic);
+            ImGuiCommon.HelperIcon("The sun's intensity (the same value as in the Sky Debug window). The scene dims it to 3; the clear oasis uses 10. Leaving the scene gives back the value it had before.", 500);
+        }
 
-            if (mode == FluidSimulationMode.SparseEulerian)
-            {
-                ImGui.Checkbox("Enable gravity", ref App.worldHandler.worldData.sparseFluidHandler.solver.enableGravity);
-                ImGuiCommon.HelperIcon("On by default, unlike the dense arm - there's no domain-placement race to avoid here (seeding is explicit, via the combo above or the P key), and the point of the default scenario is watching it fall and settle without evaporating.", 500);
+        // Rate, drop size and speed, shared by the rain around the aim point and the rain over the oasis
+        private static void RainSliders(SparseFluidHandler handler)
+        {
+            ImGui.SliderFloat("Drops per second", ref handler.rainDropsPerSecond, 0.5f, 1000f, "%.1f", ImGuiSliderFlags.Logarithmic);
+            ImGui.SliderInt("Drop size", ref handler.rainDropSize, 1, 4);
+            ImGuiCommon.HelperIcon("Side length of each cubic drop in voxels. Drops smaller than 3 smear out below the drawing threshold within a few ticks and fall unseen.", 500);
+            ImGui.SliderFloat("Drop speed", ref handler.rainDropSpeed, 0f, 30f, "%.1f");
+            ImGuiCommon.HelperIcon("Downward speed the drops start with, in voxels/s. Damping then brings falling water towards about 16 voxels/s.", 500);
+        }
 
-                ImGui.SliderFloat("Gravity strength", ref App.worldHandler.worldData.sparseFluidHandler.solver.gravityStrength, 0f, 100f);
-                ImGuiCommon.HelperIcon("Downward acceleration, same arbitrary unit scale as the other two arms. Default (20) matches both.", 500);
-                // Band width / reinit interval sliders removed (2026-09-04): those only meant something for the
-                // arm's original narrow-band level-set design. The current Volume-of-Fluid design tracks exactly
-                // whichever cells hold fill > 0, with no separate band or periodic reinitialization step at all.
+        // New emitter defaults, the placed emitters and the selected one's settings
+        private static void RenderEmitterSettings(SparseFluidHandler emitterHandler)
+        {
+            ImGui.Text("New emitters");
+            ImGui.SliderFloat("Emitter speed", ref emitterHandler.emitterSpeed, 0f, 30f);
+            ImGuiCommon.HelperIcon("Launch speed given to new emitters, in voxels/s. Speeds above ~31 are capped by the per-tick velocity clamp.", 500);
+            NozzleSizeCombo("Nozzle size", ref emitterHandler.emitterNozzleRadius);
+            ImGui.SliderFloat("Sprinkler arc", ref emitterHandler.sprinklerArcDegrees, 0f, 360f);
+            ImGui.SliderFloat("Sprinkler sweep speed", ref emitterHandler.sprinklerAngularSpeedDegPerSec, 0f, 360f);
+            ImGui.SliderFloat("Sprinkler tilt", ref emitterHandler.sprinklerTiltDegrees, 0f, 89f);
+            ImGuiCommon.HelperIcon("Arc (degrees), sweep speed (degrees/s) and upward tilt (degrees) given to new sprinklers. New taps fire horizontally. Each emitter can be changed afterwards below.", 500);
 
-                ImGui.SliderFloat("Velocity damping / sec", ref App.worldHandler.worldData.sparseFluidHandler.solver.velocityDampingPerSecond, 0f, 1f);
-                ImGuiCommon.HelperIcon("Fraction of velocity retained per second (1 = no damping/frictionless, lower = more viscous). Pressure projection alone only stops motion INTO a wall (free-slip), not sliding along one - without this a settled puddle can slosh along the floor forever instead of coming to rest.", 500);
+            EmitterList(emitterHandler);
 
-                ImGui.Separator();
-                ImGui.Text("P = drop a blob, T = tap, J = sprinkler");
-
-                SparseFluidHandler emitterHandler = App.worldHandler.worldData.sparseFluidHandler;
-                ImGui.Text("New emitters");
-                ImGui.SliderFloat("Emitter speed", ref emitterHandler.emitterSpeed, 0f, 30f);
-                ImGuiCommon.HelperIcon("Launch speed given to new emitters, in voxels/s. Speeds above ~31 are capped by the per-tick velocity clamp.", 500);
-                NozzleSizeCombo("Nozzle size", ref emitterHandler.emitterNozzleRadius);
-                ImGui.SliderFloat("Sprinkler arc", ref emitterHandler.sprinklerArcDegrees, 0f, 360f);
-                ImGui.SliderFloat("Sprinkler sweep speed", ref emitterHandler.sprinklerAngularSpeedDegPerSec, 0f, 360f);
-                ImGui.SliderFloat("Sprinkler tilt", ref emitterHandler.sprinklerTiltDegrees, 0f, 89f);
-                ImGuiCommon.HelperIcon("Arc (degrees), sweep speed (degrees/s) and upward tilt (degrees) given to new sprinklers. New taps fire horizontally. Each emitter can be changed afterwards below.", 500);
-
-                EmitterList(emitterHandler);
-
-                if (ImGui.Button("Remove all emitters"))
-                    emitterHandler.RemoveAllEmitters();
-
-                ImGui.Separator();
-                ImGui.Checkbox("Colour variation", ref emitterHandler.colorVariation);
-                ImGuiCommon.HelperIcon("Fluid cells are drawn in shades from deep blue to light cyan, fast-moving ones leaning to foam. Off, all fluid is drawn in plain cyan (cells already drawn keep their shade until redrawn).", 500);
-                ImGui.Checkbox("Flow shading", ref emitterHandler.flowShading);
-                ImGuiCommon.HelperIcon("Shades come from a noise pattern carried along by each cell's velocity, so moving water shows its motion even when its cells stay full. Off, each cell rolls a random shade and only changes it when it speeds up or settles, or for the shimmer.", 500);
-                ImGui.SliderFloat("Foam speed", ref emitterHandler.foamSpeed, 0f, 30f, "%.1f");
-                ImGuiCommon.HelperIcon("Speed in voxels/s above which a cell counts as fast and takes the foam shades; it changes shade when it crosses this speed.", 500);
-                ImGui.SliderFloat("Shimmer", ref emitterHandler.shimmerPerSecond, 0f, 1f, "%.2f");
-                ImGuiCommon.HelperIcon("Share of the drawn cells that pick a new shade each second, so resting water doesn't look frozen. 0 turns it off.", 500);
-
-                ImGui.Separator();
-                SparseFluidHandler rainHandler = App.worldHandler.worldData.sparseFluidHandler;
-                bool rain = rainHandler.rainEnabled;
-                if (ImGui.Checkbox("Rain", ref rain))
-                    rainHandler.SetRain(rain);
-                ImGuiCommon.HelperIcon("Rains over a square around the ground below the point you aim at when ticking this (20 voxels in front of the camera). Untick and tick again to move it.", 500);
-                ImGui.SliderFloat("Drops per second", ref rainHandler.rainDropsPerSecond, 0.5f, 120f, "%.1f");
-                ImGui.SliderInt("Drop size", ref rainHandler.rainDropSize, 1, 4);
-                ImGuiCommon.HelperIcon("Side length of each cubic drop in voxels. Drops smaller than 3 smear out below the drawing threshold within a few ticks and fall unseen.", 500);
-                ImGui.SliderInt("Rain area half size", ref rainHandler.rainHalfSize, 4, 128);
-                ImGui.SliderInt("Rain height", ref rainHandler.rainHeight, 5, 120);
-                ImGuiCommon.HelperIcon("Drops appear this many voxels above the ground found when rain was switched on.", 500);
-                ImGui.SliderFloat("Drop speed", ref rainHandler.rainDropSpeed, 0f, 30f, "%.1f");
-
-                ImGui.Separator();
-                ImGui.SliderInt("Basin fill depth", ref basinFillDepth, 1, NAADF.World.WorldHandler.basinWallHeight);
-                ImGui.SameLine();
-                if (ImGui.Button("Fill basin"))
-                {
-                    App.worldHandler.GetBasinInterior(out NAADF.Common.Point3 basinMin, out NAADF.Common.Point3 basinMax);
-                    App.worldHandler.worldData.sparseFluidHandler.SeedBox(basinMin, new NAADF.Common.Point3(basinMax.X, basinMin.Y + basinFillDepth - 1, basinMax.Z), showDebugTools ? basinTopFill : 1f);
-                }
-                ImGuiCommon.HelperIcon("Fills the basin wall to wall with resting fluid up to the chosen depth (65,536 cells per layer). Needs \"Build basin floor\" first.", 500);
-
-                ImGui.Separator();
-                if (ImGui.Checkbox("Debugging tools", ref showDebugTools) && !showDebugTools)
-                    ResetDebugTools();
-                ImGuiCommon.HelperIcon("Shows the switches for testing the simulation. Turning this off puts the diagnostic ones back to their defaults: GPU simulation on, self-check, kernel timing and logging off.", 500);
-                if (showDebugTools)
-                    RenderDebugTools();
-            }
+            if (ImGui.Button("Remove all emitters"))
+                emitterHandler.RemoveAllEmitters();
         }
 
         // Testing switches and tuning values of the sparse Eulerian simulation

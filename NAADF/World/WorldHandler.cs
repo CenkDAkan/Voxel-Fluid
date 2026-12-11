@@ -1,6 +1,7 @@
 ﻿using Microsoft.Xna.Framework;
 using NAADF.Common;
 using NAADF.Gui;
+using NAADF.Gui.Main.Debug;
 using NAADF.World.Data;
 using NAADF.World.Generator;
 using NAADF.World.Model;
@@ -21,7 +22,14 @@ namespace NAADF.World
         public Point3 worldSizeToUseInWorldGenSegments = new Point3(16, 2, 16);
         private uint testFloorTypeRenderIndex;
         private bool testFloorTypeRegistered = false;
+        private uint cloudTypeRenderIndex, cloudBaseTypeRenderIndex;
+        private bool cloudTypesRegistered = false;
+        private bool overcast = false;
+        private float clearSunIntensity;
+        private Vector3 clearSunColor;
         public bool waterfallSceneLoaded { get; private set; }
+        public bool rainyOasisSceneLoaded { get; private set; }
+        public bool basinFloorBuilt { get; private set; }
 
         public WorldHandler()
         {
@@ -64,6 +72,16 @@ namespace NAADF.World
             worldData?.Dispose();
             worldData = newWorldData;
             worldData.GenerateWorld(generator);
+            ResetSceneState();
+        }
+
+        // Forgets which fluid scene is loaded and gives back the clear sun
+        private void ResetSceneState()
+        {
+            waterfallSceneLoaded = false;
+            rainyOasisSceneLoaded = false;
+            basinFloorBuilt = false;
+            SetOvercast(false);
         }
 
         private static readonly Point3 flatSceneAnchor = new Point3(2048, 200, 2048);
@@ -81,7 +99,7 @@ namespace NAADF.World
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
             ResetEditStateForRegeneration();
             worldData.GenerateWorld(new WorldGeneratorEmpty());
-            waterfallSceneLoaded = false;
+            ResetSceneState();
 
             WorldRender.camera.SetPos(new Vector3(flatSceneAnchor.X, flatSceneAnchor.Y + 40, flatSceneAnchor.Z));
             WorldRender.camera.SetDir(Vector3.UnitZ);
@@ -115,9 +133,122 @@ namespace NAADF.World
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
             ResetEditStateForRegeneration();
             LoadModelScene("Content\\oasis.cvox");
-            waterfallSceneLoaded = false;
+            ResetSceneState();
 
             WorldRender.camera.SetPos(new Vector3(500, 200, 40));
+        }
+
+        // The oasis under a cloud deck with a dimmed sun (RainyOasisScene); Sparse Eulerian rains over it
+        public void LoadRainyOasisScene()
+        {
+            LoadOasisScene();
+            BuildClouds();
+            rainyOasisSceneLoaded = true;
+            SetOvercast(true);
+
+            WorldRender.camera.SetPos(RainyOasisScene.CameraPosition);
+            WorldRender.camera.SetDir(Vector3.Normalize(RainyOasisScene.CameraDirection));
+        }
+
+        // Dims and greys the sun for the rainy scene, or gives back the sun it had before
+        private void SetOvercast(bool enabled)
+        {
+            if (enabled == overcast)
+                return;
+            overcast = enabled;
+            if (enabled)
+            {
+                clearSunIntensity = UiSkyDebug.skySunIntensity;
+                clearSunColor = UiSkyDebug.skySunColor;
+                UiSkyDebug.skySunIntensity = RainyOasisScene.SunIntensity;
+                UiSkyDebug.skySunColor = RainyOasisScene.SunColor;
+            }
+            else
+            {
+                UiSkyDebug.skySunIntensity = clearSunIntensity;
+                UiSkyDebug.skySunColor = clearSunColor;
+            }
+        }
+
+        private void EnsureCloudTypesRegistered()
+        {
+            if (cloudTypesRegistered)
+                return;
+
+            VoxelType cloud = new VoxelType
+            {
+                ID = "rain_cloud",
+                colorBase = new Vector3(0.78f, 0.8f, 0.84f),
+                colorLayered = Vector3.Zero,
+                materialBase = MaterialTypeBase.Diffuse,
+                materialLayer = MaterialTypeLayer.None,
+                roughness = 1f,
+            };
+            VoxelType cloudBase = new VoxelType
+            {
+                ID = "rain_cloud_base",
+                colorBase = new Vector3(0.42f, 0.44f, 0.48f),
+                colorLayered = Vector3.Zero,
+                materialBase = MaterialTypeBase.Diffuse,
+                materialLayer = MaterialTypeLayer.None,
+                roughness = 1f,
+            };
+            cloudTypeRenderIndex = voxelTypeHandler.ApplyVoxelType(cloud).renderIndex;
+            cloudBaseTypeRenderIndex = voxelTypeHandler.ApplyVoxelType(cloudBase).renderIndex;
+            cloudTypesRegistered = true;
+        }
+
+        // Writes the cloud deck as shells: a dark flat base, then per column only the part of the cloud a neighbouring
+        // column doesn't hide (sides and top surface); the insides stay hollow. Processed one row of chunks at a time
+        private void BuildClouds()
+        {
+            EnsureCloudTypesRegistered();
+            Point3 min = RainyOasisScene.CloudMin, max = RainyOasisScene.CloudMax;
+            max = new Point3(Math.Min(max.X, worldData.sizeInVoxels.X - 2), 0, Math.Min(max.Z, worldData.sizeInVoxels.Z - 2));
+            int baseY = RainyOasisScene.CloudBaseY;
+            int sizeX = max.X - min.X + 1;
+            uint cloud = (1u << 15) | cloudTypeRenderIndex, cloudBase = (1u << 15) | cloudBaseTypeRenderIndex;
+
+            // Thickness of this, the previous and the next row of columns (with one column of margin on each side)
+            int[] previous = new int[sizeX + 2], current = new int[sizeX + 2], next = new int[sizeX + 2];
+            void FillRow(int[] row, int z)
+            {
+                for (int i = 0; i < row.Length; i++)
+                    row[i] = RainyOasisScene.CloudThickness(min.X - 1 + i, z);
+            }
+            FillRow(current, min.Z - 1);
+            FillRow(next, min.Z);
+
+            for (int z = min.Z; z <= max.Z; z++)
+            {
+                (previous, current, next) = (current, next, previous);
+                FillRow(next, z + 1);
+
+                for (int x = min.X; x <= max.X; x++)
+                {
+                    int i = x - min.X + 1;
+                    int thickness = current[i];
+                    if (thickness == 0)
+                        continue;
+                    int hiddenBelow = Math.Min(Math.Min(Math.Min(current[i - 1], current[i + 1]), Math.Min(previous[i], next[i])), thickness - 1);
+                    int top = baseY + thickness - 1;
+                    for (int y = baseY; y <= top; y++)
+                    {
+                        if (y >= baseY + RainyOasisScene.CloudBaseLayers && y < baseY + hiddenBelow)
+                            continue;
+                        WriteSceneVoxel(new Point3(x, y, z), y < baseY + RainyOasisScene.CloudBaseLayers ? cloudBase : cloud);
+                    }
+                }
+
+                if ((z + 1) % 16 == 0 || z == max.Z)
+                    worldData.editingHandler.processChunks(false);
+            }
+        }
+
+        private void WriteSceneVoxel(Point3 worldVoxel, uint voxel)
+        {
+            uint pointer = worldData.editingHandler.getChunkDataToEdit(worldVoxel / 16);
+            worldData.editingHandler.setVoxelData(pointer, worldVoxel % 16, voxel);
         }
 
         private void EnsureTestFloorTypeRegistered()
@@ -256,6 +387,7 @@ namespace NAADF.World
                 }
 
             worldData.editingHandler.processChunks(false);
+            basinFloorBuilt = true;
         }
 
         public void ScreenUpdate()

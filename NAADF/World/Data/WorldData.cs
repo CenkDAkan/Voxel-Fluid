@@ -156,7 +156,7 @@ namespace NAADF.World.Data
             }
 
             double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            string scene = App.worldHandler.waterfallSceneLoaded ? "waterfall" : "scene";
+            string scene = App.worldHandler.waterfallSceneLoaded ? "waterfall" : App.worldHandler.rainyOasisSceneLoaded ? "rainyoasis" : "scene";
             if (activeFluidMode == FluidSimulationMode.DenseEulerian)
             {
                 fluidBenchmark.Frame("dense", scene, gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs, () =>
@@ -190,6 +190,8 @@ namespace NAADF.World.Data
                 denseFluidHandler.SeedDefaultScenario();
             else if (mode == FluidSimulationMode.SparseEulerian && App.worldHandler.waterfallSceneLoaded)
                 sparseFluidHandler.StartWaterfall();
+            else if (mode == FluidSimulationMode.SparseEulerian && App.worldHandler.rainyOasisSceneLoaded)
+                sparseFluidHandler.StartRainyOasis();
             // Sparse Eulerian starts empty; fluid comes from the P / T / J keys or the basin fill
         }
 

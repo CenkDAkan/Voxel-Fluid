@@ -154,6 +154,12 @@ namespace NAADF.World.Data
         public float rainDropSpeed = 10f;
         private Point3 rainCenter;
         private int rainGroundY;
+        // Area rain (StartAreaRain): drops anywhere over a fixed rectangle instead of the square around the aim point
+        public bool rainOverArea { get; private set; }
+        public int rainAreaHeightAboveGround = 0; // drops start this far above the first solid voxel below them, 0 = at the area's top
+        private Point3 rainAreaMin, rainAreaMax;
+        private int rainAreaTopY;
+        private float? dampingBeforeScene; // the solver's damping before a scene replaced it, given back by ClearAll
         private float rainDropBacklog = 0f;
         private readonly Random rainRandom = new Random();
 
@@ -455,6 +461,7 @@ namespace NAADF.World.Data
         public void SetRain(bool enabled)
         {
             rainEnabled = enabled;
+            rainOverArea = false;
             rainDropBacklog = 0f;
             if (!enabled)
                 return;
@@ -470,22 +477,62 @@ namespace NAADF.World.Data
             Log($"SparseFluidHandler: rain over ({rainCenter.X}, {rainCenter.Z}) +-{rainHalfSize}, ground at y{rainGroundY}.");
         }
 
+        // Switches rain on over the rectangle min..max (X and Z, inclusive), drops starting with their top cell at topY
+        public void StartAreaRain(Point3 min, Point3 max, int topY)
+        {
+            rainEnabled = true;
+            rainOverArea = true;
+            rainAreaMin = min;
+            rainAreaMax = max;
+            rainAreaTopY = topY;
+            rainDropBacklog = 0f;
+            ticksSinceSeed = 0;
+            loggedFirstContact = false;
+            ResetVolumeTracking();
+            Log($"SparseFluidHandler: rain over x{min.X}..{max.X}, z{min.Z}..{max.Z}, drops from y{topY}.");
+        }
+
+        // The rainy oasis scene's rain, with the scene's drop rate, size, speed and start height
+        public void StartRainyOasis()
+        {
+            rainDropsPerSecond = RainyOasisScene.DropsPerSecond;
+            rainDropSize = RainyOasisScene.DropSize;
+            rainDropSpeed = RainyOasisScene.DropSpeed;
+            rainAreaHeightAboveGround = RainyOasisScene.DropHeightAboveGround;
+            dampingBeforeScene ??= solver.velocityDampingPerSecond;
+            solver.velocityDampingPerSecond = RainyOasisScene.VelocityDampingPerSecond;
+            StartAreaRain(RainyOasisScene.RainMin, RainyOasisScene.RainMax, RainyOasisScene.RainTopY);
+        }
+
         // Adds this tick's raindrops to the sources: whole drops at the rate set, the fraction carried over to the next tick
         private void AddRaindrops(List<SparseFluidSolver.Source> sources, float dt)
         {
             rainDropBacklog += rainDropsPerSecond * dt;
             int size = Math.Max(1, rainDropSize);
-            int topY = Math.Min(rainGroundY + rainHeight, worldData.sizeInVoxels.Y - size - 2);
+            int topY = rainOverArea ? Math.Min(rainAreaTopY, worldData.sizeInVoxels.Y - 2) - size + 1 : Math.Min(rainGroundY + rainHeight, worldData.sizeInVoxels.Y - size - 2);
             Vector3 velocity = new Vector3(0f, -rainDropSpeed, 0f);
             while (rainDropBacklog >= 1f)
             {
                 rainDropBacklog -= 1f;
-                Point3 corner = new Point3(rainCenter.X + rainRandom.Next(-rainHalfSize, rainHalfSize + 1), topY, rainCenter.Z + rainRandom.Next(-rainHalfSize, rainHalfSize + 1));
+                Point3 corner = rainOverArea
+                    ? new Point3(rainRandom.Next(rainAreaMin.X, Math.Max(rainAreaMin.X, rainAreaMax.X - size + 1) + 1), topY, rainRandom.Next(rainAreaMin.Z, Math.Max(rainAreaMin.Z, rainAreaMax.Z - size + 1) + 1))
+                    : new Point3(rainCenter.X + rainRandom.Next(-rainHalfSize, rainHalfSize + 1), topY, rainCenter.Z + rainRandom.Next(-rainHalfSize, rainHalfSize + 1));
+                if (rainOverArea && rainAreaHeightAboveGround > 0)
+                    corner.Y = Math.Min(topY, GroundBelow(corner + new Point3(size / 2, 0, size / 2)) + rainAreaHeightAboveGround);
                 for (int x = 0; x < size; x++)
                     for (int y = 0; y < size; y++)
                         for (int z = 0; z < size; z++)
                             sources.Add(new SparseFluidSolver.Source { cell = corner + new Point3(x, y, z), velocity = velocity });
             }
+        }
+
+        // First air voxel above the solid ground below a point (fluid doesn't count as ground), 0 if there is none
+        private int GroundBelow(Point3 start)
+        {
+            for (int y = start.Y; y > 0; y--)
+                if (IsSolid(new Point3(start.X, y - 1, start.Z)))
+                    return y;
+            return 0;
         }
 
         // Erases every emitter marker and stops all injection, leaving existing fluid in place
@@ -681,6 +728,13 @@ namespace NAADF.World.Data
         {
             waterfallInflow = false;
             solver.pushRegions.Clear();
+            rainEnabled = false;
+            rainOverArea = false;
+            if (dampingBeforeScene.HasValue)
+            {
+                solver.velocityDampingPerSecond = dampingBeforeScene.Value;
+                dampingBeforeScene = null;
+            }
             if (drawnBricks.Count == 0 && solver.Count == 0 && emitters.Count == 0)
                 return;
             gpu?.Release();
@@ -693,7 +747,6 @@ namespace NAADF.World.Data
                 WriteCell(emitter.position, false);
             emitters.Clear();
             SelectedEmitter = -1;
-            rainEnabled = false;
 
             CommitEdits();
 
