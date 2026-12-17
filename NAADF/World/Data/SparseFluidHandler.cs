@@ -34,6 +34,9 @@ namespace NAADF.World.Data
         private float physicsIntervalMs = 16f;
         private float physicsAccumulatorMs = 0f;
         private const int maxPhysicsStepsPerFrame = 4;
+        public long ticks { get; private set; }
+        public FluidTickPacing pacing = FluidTickPacing.RealTime;
+        public bool loggingEnabled = false;
 
         // Drive LogTick's finer-grained window after each seed or emitter placement
         private int ticksSinceSeed = 0;
@@ -99,7 +102,12 @@ namespace NAADF.World.Data
             if (solver.Count == 0 && emitters.Count == 0)
                 return;
 
-            physicsAccumulatorMs += gameTime;
+            if (pacing == FluidTickPacing.Paused)
+                return;
+            if (pacing == FluidTickPacing.OneTickPerFrame)
+                physicsAccumulatorMs = physicsIntervalMs;
+            else
+                physicsAccumulatorMs += gameTime;
             bool stepped = false;
             int stepsThisFrame = 0;
             while (physicsAccumulatorMs >= physicsIntervalMs && stepsThisFrame < maxPhysicsStepsPerFrame)
@@ -107,8 +115,10 @@ namespace NAADF.World.Data
                 physicsAccumulatorMs -= physicsIntervalMs;
                 float dt = physicsIntervalMs / 1000f;
                 solver.Step(dt, BuildSources(dt));
+                ticks++;
                 ticksSinceSeed++;
-                LogTick();
+                if (loggingEnabled)
+                    LogTick();
                 stepped = true;
                 stepsThisFrame++;
                 if (physicsIntervalMs <= 0f) break;
@@ -203,6 +213,20 @@ namespace NAADF.World.Data
             Console.WriteLine($"SparseFluidHandler: placed {kind} at ({position.X}, {position.Y}, {position.Z}).");
         }
 
+        // Places a tap at a fixed point facing along forward (horizontally), for scripted scenarios
+        public void PlaceTap(Point3 position, Vector3 forward)
+        {
+            Vector3 forwardXZ = Vector3.Normalize(new Vector3(forward.X, 0f, forward.Z));
+            solver.RemoveCell(position);
+            wasFluidVoxel.Remove(SparseFluidGrid.Key(position));
+            PlaceMarkerVoxel(position);
+
+            emitters.Add(new Emitter { kind = EmitterKind.Tap, position = position, nozzleOffset = DominantAxisStep(forwardXZ), forwardXZ = forwardXZ });
+            ticksSinceSeed = 0;
+            loggedFirstContact = false;
+            ResetVolumeTracking();
+        }
+
         // Erases every emitter marker and stops all injection, leaving existing fluid in place
         public void RemoveAllEmitters()
         {
@@ -273,6 +297,8 @@ namespace NAADF.World.Data
                 return new Point3(0, MathF.Sign(v.Y) >= 0 ? 1 : -1, 0);
             return new Point3(0, 0, MathF.Sign(v.Z) >= 0 ? 1 : -1);
         }
+
+        public int DrawnCellCount() => wasFluidVoxel.Count;
 
         // Erases every cell and marker this handler has drawn and drops all simulation state
         public void ClearAll()

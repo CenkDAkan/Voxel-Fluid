@@ -56,6 +56,7 @@ namespace NAADF.World.Data
         public DenseFluidHandler denseFluidHandler;
         public SparseFluidHandler sparseFluidHandler;
         public FluidSimulationMode activeFluidMode = FluidSimulationMode.None;
+        public FluidBenchmark fluidBenchmark = new FluidBenchmark();
 
         private const int GPU_MAX_ELEMENTS_UINT = 1024 * 1024 * 511;
         private static Effect chunkProcessor;
@@ -131,14 +132,37 @@ namespace NAADF.World.Data
 
             entityHandler.Update(gameTime, WorldRender.render.taaIndex);
             editingHandler.Update(gameTime);
+            long fluidStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (activeFluidMode == FluidSimulationMode.SparseParticles)
                 fluidHandler.Update(gameTime);
             else if (activeFluidMode == FluidSimulationMode.DenseEulerian)
                 denseFluidHandler.Update(gameTime);
             else if (activeFluidMode == FluidSimulationMode.SparseEulerian)
                 sparseFluidHandler.Update(gameTime);
+            long fluidEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             changeHandler.Update();
+            long uploadEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             boundHandler.Update();
+            MeasureFluid(gameTime, fluidStart, fluidEnd, uploadEnd);
+        }
+
+        // Feeds the benchmark log with this frame's fluid update and chunk upload times
+        private void MeasureFluid(float gameTime, long fluidStart, long fluidEnd, long uploadEnd)
+        {
+            BenchmarkRunner runner = App.worldHandler.benchmarkRunner;
+            if (runner.Active && !runner.Measuring)
+                return;
+            if (!fluidBenchmark.enabled || activeFluidMode != FluidSimulationMode.SparseEulerian)
+            {
+                fluidBenchmark.Stop();
+                return;
+            }
+
+            double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (runner.Measuring)
+                runner.RecordFrame(gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs);
+            fluidBenchmark.Frame(runner.Active ? runner.ArmName : "sparse", runner.Active ? runner.RunName : "scene", gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs,
+                () => (sparseFluidHandler.ticks, sparseFluidHandler.DrawnCellCount(), sparseFluidHandler.solver.Count));
         }
 
         // Switches which fluid approach is live, called from Settings when the "Fluid simulation" combo changes

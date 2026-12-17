@@ -141,6 +141,19 @@ namespace NAADF
             }
             ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario. Sparse Eulerian starts empty: P drops a blob, T and J place emitters.", 500);
 
+            FluidBenchmark benchmark = App.worldHandler.worldData.fluidBenchmark;
+            ImGui.Checkbox("Benchmark log", ref benchmark.enabled);
+            ImGuiCommon.HelperIcon("Measures Sparse Eulerian from outside its handler. Once a second: frames and ticks per second, wall-clock ms per frame of the fluid update (simulation and voxel edits; average and max), ms per frame of the engine's upload of the edited chunks, drawn cells and simulated cells.", 500);
+            if (benchmark.enabled)
+            {
+                ImGui.SameLine();
+                ImGui.Checkbox("Write CSV", ref benchmark.writeCsv);
+                ImGuiCommon.HelperIcon("Also writes the benchmark lines to benchmarks/<scene>_<mode>_<time>.csv next to the executable, one file per run.", 500);
+                if (benchmark.lastCsvPath != null)
+                    ImGui.TextDisabled(benchmark.lastCsvPath);
+            }
+            App.worldHandler.benchmarkRunner.RenderImGui();
+
             if (mode == FluidSimulationMode.DenseEulerian)
             {
                 ImGui.Checkbox("Enable dense gravity", ref App.worldHandler.worldData.denseFluidHandler.enableGravity);
@@ -174,6 +187,9 @@ namespace NAADF
 
             if (mode == FluidSimulationMode.SparseEulerian)
             {
+                ImGui.Checkbox("Fluid logging", ref App.worldHandler.worldData.sparseFluidHandler.loggingEnabled);
+                ImGuiCommon.HelperIcon("Prints tick, cell count and volume lines to the console. Off while benchmarking: it scans every tracked cell each tick.", 500);
+
                 ImGui.Checkbox("Enable gravity", ref App.worldHandler.worldData.sparseFluidHandler.solver.enableGravity);
                 ImGuiCommon.HelperIcon("On by default, unlike the dense arm - there's no domain-placement race to avoid here (seeding is explicit, via the combo above or the P key), and the point of the default scenario is watching it fall and settle without evaporating.", 500);
 

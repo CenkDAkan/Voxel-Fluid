@@ -15,6 +15,7 @@ namespace NAADF.World
         public WorldGeneratorModel worldGenerator;
         public WorldData worldData;
         public PathHandler pathHandler;
+        public BenchmarkRunner benchmarkRunner = new BenchmarkRunner();
         public VoxelTypeHandler voxelTypeHandler;
         public ModelHandler modelHandler;
         public int worldGenSegmentSizeInGroups = 4; // A group is 4^3 chunks or 64^3 voxels
@@ -243,6 +244,7 @@ namespace NAADF.World
             voxelTypeHandler.Update();
             pathHandler.Update(gameTime);
             WorldRender.render.Update(gameTime);
+            benchmarkRunner.Update(gameTime);
             worldData?.Update(gameTime);
         }
 
