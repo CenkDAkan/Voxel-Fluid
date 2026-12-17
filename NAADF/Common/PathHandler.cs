@@ -36,6 +36,7 @@ namespace NAADF.Common
     {
         public static bool isUiOpen = false;
         public bool isPlaying = false, screenShotAtEnd = false, isFinalFrame = false, useSingleInterpolation = false;
+        public string screenshotPath = "pathFinalFrame.png";
         float time;
         double timeSum = 0;
         int frameCount = 0;

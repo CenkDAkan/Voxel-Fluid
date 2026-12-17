@@ -78,6 +78,7 @@ namespace NAADF.World.Data
         // Drive LogTick's finer-grained window after each seed or emitter placement
         private int ticksSinceSeed = 0;
         public long ticks { get; private set; }
+        public FluidTickPacing pacing = FluidTickPacing.RealTime;
 
         // The reference waterfall scene's inflow (WaterfallScene.AddInflowSources), on while that scene runs in this mode
         public bool waterfallInflow;
@@ -296,7 +297,12 @@ namespace NAADF.World.Data
             wasLogging = loggingEnabled;
 
             // At least one tick per frame when one is due, then more until the frame's time budget is used up
-            physicsAccumulatorMs += gameTime;
+            if (pacing == FluidTickPacing.Paused)
+                return;
+            if (pacing == FluidTickPacing.OneTickPerFrame)
+                physicsAccumulatorMs = physicsIntervalMs;
+            else
+                physicsAccumulatorMs += gameTime;
             bool stepped = false;
             bool overBudget = false;
             long budgetStart = Stopwatch.GetTimestamp();
@@ -533,6 +539,31 @@ namespace NAADF.World.Data
                 if (IsSolid(new Point3(start.X, y - 1, start.Z)))
                     return y;
             return 0;
+        }
+
+        // Places a tap at a fixed point facing along forward (horizontally), for scripted scenarios
+        public void PlaceTap(Point3 position, Vector3 forward)
+        {
+            gpu?.Release();
+            solver.RemoveCell(position);
+            SetDrawn(position, false);
+            PlaceMarkerVoxel(position, false);
+            solver.InvalidateSolid(position, position);
+
+            emitters.Add(new Emitter
+            {
+                kind = EmitterKind.Tap,
+                position = position,
+                forwardXZ = HorizontalFacing(forward),
+                speed = emitterSpeed,
+                tiltDeg = 0f,
+                arcDeg = sprinklerArcDegrees,
+                sweepSpeedDeg = sprinklerAngularSpeedDegPerSec,
+                nozzleRadius = emitterNozzleRadius,
+            });
+            ticksSinceSeed = 0;
+            loggedFirstContact = false;
+            ResetVolumeTracking();
         }
 
         // Erases every emitter marker and stops all injection, leaving existing fluid in place

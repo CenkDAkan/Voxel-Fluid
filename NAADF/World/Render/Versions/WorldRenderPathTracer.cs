@@ -167,7 +167,7 @@ namespace NAADF.World.Render
             if (App.worldHandler.pathHandler.isFinalFrame && App.worldHandler.pathHandler.screenShotAtEnd)
             {
                 App.worldHandler.pathHandler.isFinalFrame = false;
-                using (var stream = new FileStream("pathFinalFrame.png", FileMode.Create))
+                using (var stream = new FileStream(App.worldHandler.pathHandler.screenshotPath, FileMode.Create))
                 {
                     temp.SaveAsPng(stream, temp.Width, temp.Height);
                 }

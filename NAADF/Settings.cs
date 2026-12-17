@@ -122,6 +122,7 @@ namespace NAADF
 
             if (mode == FluidSimulationMode.DenseEulerian || mode == FluidSimulationMode.SparseEulerian)
                 RenderBenchmark();
+                App.worldHandler.benchmarkRunner.RenderImGui();
 
             if (mode == FluidSimulationMode.DenseEulerian)
                 RenderDense();

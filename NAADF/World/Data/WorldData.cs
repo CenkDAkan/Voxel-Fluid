@@ -149,6 +149,9 @@ namespace NAADF.World.Data
         // Feeds the benchmark log with this frame's fluid update and chunk upload times
         private void MeasureFluid(float gameTime, long fluidStart, long fluidEnd, long uploadEnd)
         {
+            BenchmarkRunner runner = App.worldHandler.benchmarkRunner;
+            if (runner.Active && !runner.Measuring)
+                return;
             if (!fluidBenchmark.enabled || (activeFluidMode != FluidSimulationMode.DenseEulerian && activeFluidMode != FluidSimulationMode.SparseEulerian))
             {
                 fluidBenchmark.Stop();
@@ -166,8 +169,12 @@ namespace NAADF.World.Data
                 });
             }
             else
-                fluidBenchmark.Frame("sparse", scene, gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs,
+            {
+                if (runner.Measuring)
+                    runner.RecordFrame(gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs);
+                fluidBenchmark.Frame(runner.Active ? runner.ArmName : "sparse", runner.Active ? runner.RunName : scene, gameTime, (fluidEnd - fluidStart) * toMs, (uploadEnd - fluidEnd) * toMs,
                     () => (sparseFluidHandler.ticks, sparseFluidHandler.DrawnCellCount(), sparseFluidHandler.solver.Count));
+            }
         }
 
         // Switches which fluid approach is live, called from Settings when the "Fluid simulation" combo changes
