@@ -15,6 +15,7 @@ namespace NAADF.World
         public WorldGeneratorModel worldGenerator;
         public WorldData worldData;
         public PathHandler pathHandler;
+        public BenchmarkRunner benchmarkRunner = new BenchmarkRunner();
         public VoxelTypeHandler voxelTypeHandler;
         public ModelHandler modelHandler;
         public int worldGenSegmentSizeInGroups = 4; // A group is 4^3 chunks or 64^3 voxels
@@ -65,11 +66,20 @@ namespace NAADF.World
             worldData.GenerateWorld(generator);
         }
 
+        // Flushes pending GPU changes and forgets freed block/voxel slots, ahead of regenerating the current world in place
+        private void ResetEditStateForRegeneration()
+        {
+            worldData.changeHandler.UpdateWorld();
+            worldData.freeVoxelSlots.Clear();
+            worldData.freeBlockSlots.Clear();
+        }
+
         private static readonly Point3 flatSceneAnchor = new Point3(2048, 200, 2048);
 
         public void LoadEmptyTestScene()
         {
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
+            ResetEditStateForRegeneration();
             worldData.GenerateWorld(new WorldGeneratorEmpty());
 
             WorldRender.camera.SetPos(new Vector3(flatSceneAnchor.X, flatSceneAnchor.Y + 40, flatSceneAnchor.Z));
@@ -80,6 +90,7 @@ namespace NAADF.World
         public void LoadOasisScene()
         {
             worldData.ApplyFluidSimulationMode(FluidSimulationMode.None);
+            ResetEditStateForRegeneration();
             LoadModelScene("Content\\oasis.cvox");
 
             WorldRender.camera.SetPos(new Vector3(500, 200, 40));
@@ -191,6 +202,38 @@ namespace NAADF.World
             worldData.editingHandler.processChunks(false);
         }
 
+        private static readonly Point3 basinAnchor = new Point3(2048, 200, 2248);
+        private const int basinInteriorHalfExtent = 128; // 256x256 open interior
+        private const int basinWallThickness = 4;
+        public const int basinWallHeight = 32;
+
+        // First and last interior cell of the basin (bounds inclusive)
+        public void GetBasinInterior(out Point3 min, out Point3 max)
+        {
+            min = new Point3(basinAnchor.X - basinInteriorHalfExtent, basinAnchor.Y + 1, basinAnchor.Z - basinInteriorHalfExtent);
+            max = new Point3(basinAnchor.X + basinInteriorHalfExtent - 1, basinAnchor.Y + basinWallHeight, basinAnchor.Z + basinInteriorHalfExtent - 1);
+        }
+
+        // A large flat-bottomed open box, 200 voxels in front of the pit, for testing large volumes of fluid
+        public void BuildBasinTestFloor()
+        {
+            EnsureTestFloorTypeRegistered();
+
+            const int floorThickness = 4;
+            GetBasinInterior(out Point3 interiorMin, out Point3 interiorMax);
+
+            for (int x = interiorMin.X - basinWallThickness; x <= interiorMax.X + basinWallThickness; x++)
+                for (int z = interiorMin.Z - basinWallThickness; z <= interiorMax.Z + basinWallThickness; z++)
+                {
+                    bool interior = x >= interiorMin.X && x <= interiorMax.X && z >= interiorMin.Z && z <= interiorMax.Z;
+                    int topY = interior ? basinAnchor.Y : basinAnchor.Y + basinWallHeight;
+                    for (int y = basinAnchor.Y - floorThickness + 1; y <= topY; y++)
+                        CarveTestFloorVoxel(new Point3(x, y, z));
+                }
+
+            worldData.editingHandler.processChunks(false);
+        }
+
         public void ScreenUpdate()
         {
             WorldRender.render.ScreenUpdate();
@@ -201,6 +244,7 @@ namespace NAADF.World
             voxelTypeHandler.Update();
             pathHandler.Update(gameTime);
             WorldRender.render.Update(gameTime);
+            benchmarkRunner.Update(gameTime);
             worldData?.Update(gameTime);
         }
 

@@ -90,6 +90,7 @@ namespace NAADF
     public class SettingDataFluid
     {
         public FluidSimulationMode mode = FluidSimulationMode.None;
+        private int basinFillDepth = 4;
 
         public void RenderImGui()
         {
@@ -108,6 +109,10 @@ namespace NAADF
             ImGui.SameLine();
             if (ImGui.Button("Build pit floor"))
                 App.worldHandler.BuildPitTestFloor();
+            ImGui.SameLine();
+            if (ImGui.Button("Build basin floor"))
+                App.worldHandler.BuildBasinTestFloor();
+            ImGuiCommon.HelperIcon("A 256x256 flat-bottomed open box with 32-voxel walls, 200 voxels straight ahead of the pit, for testing large volumes of fluid. Holds about 2.1 million cells when full. Best used right after \"Load empty test scene\".", 500);
             ImGuiCommon.HelperIcon("A 20x20 inverted (stepped) pyramid - deepest at the center, sloping up to a walled rim - for testing genuinely RESTING fluid rather than an ever-spreading film on open ground. Aim near the center when seeding so the fluid drops into the deepest point. Best used right after \"Load empty test scene\".", 500);
 
             ImGui.SameLine();
@@ -134,6 +139,19 @@ namespace NAADF
                 ImGui.EndCombo();
             }
             ImGuiCommon.HelperIcon("Switches the fluid comparison approach in use. Clears whatever the previous approach drew and seeds the new one with a fixed starting scenario.", 500);
+
+            FluidBenchmark benchmark = App.worldHandler.worldData.fluidBenchmark;
+            ImGui.Checkbox("Benchmark log", ref benchmark.enabled);
+            ImGuiCommon.HelperIcon("Measures Sparse Eulerian from outside its handler. Once a second: frames and ticks per second, wall-clock ms per frame of the fluid update (simulation and voxel edits; average and max), ms per frame of the engine's upload of the edited chunks, drawn cells and simulated cells.", 500);
+            if (benchmark.enabled)
+            {
+                ImGui.SameLine();
+                ImGui.Checkbox("Write CSV", ref benchmark.writeCsv);
+                ImGuiCommon.HelperIcon("Also writes the benchmark lines to benchmarks/<scene>_<mode>_<time>.csv next to the executable, one file per run.", 500);
+                if (benchmark.lastCsvPath != null)
+                    ImGui.TextDisabled(benchmark.lastCsvPath);
+            }
+            App.worldHandler.benchmarkRunner.RenderImGui();
 
             if (mode == FluidSimulationMode.DenseEulerian)
             {
@@ -168,6 +186,9 @@ namespace NAADF
 
             if (mode == FluidSimulationMode.SparseEulerian)
             {
+                ImGui.Checkbox("Fluid logging", ref App.worldHandler.worldData.sparseFluidHandler.loggingEnabled);
+                ImGuiCommon.HelperIcon("Prints tick, cell count and volume lines to the console. Off while benchmarking: it scans every tracked cell each tick.", 500);
+
                 ImGui.Checkbox("Enable gravity", ref App.worldHandler.worldData.sparseFluidHandler.solver.enableGravity);
                 ImGuiCommon.HelperIcon("On by default, unlike the dense arm - there's no domain-placement race to avoid here (seeding is explicit, via the combo above or the P key), and the point of the default scenario is watching it fall and settle without evaporating.", 500);
 
@@ -185,6 +206,15 @@ namespace NAADF
 
                 ImGui.Separator();
                 ImGui.Text("Emitters (T = tap, J = sprinkler)");
+
+                ImGui.SliderInt("Basin fill depth", ref basinFillDepth, 1, NAADF.World.WorldHandler.basinWallHeight);
+                ImGui.SameLine();
+                if (ImGui.Button("Fill basin"))
+                {
+                    App.worldHandler.GetBasinInterior(out NAADF.Common.Point3 basinMin, out NAADF.Common.Point3 basinMax);
+                    App.worldHandler.worldData.sparseFluidHandler.SeedBox(basinMin, new NAADF.Common.Point3(basinMax.X, basinMin.Y + basinFillDepth - 1, basinMax.Z));
+                }
+                ImGuiCommon.HelperIcon("Fills the basin wall to wall with resting fluid up to the chosen depth (65,536 cells per layer). Needs \"Build basin floor\" first.", 500);
 
                 ImGui.SliderFloat("Emitter speed", ref App.worldHandler.worldData.sparseFluidHandler.emitterSpeed, 0f, 30f);
                 ImGuiCommon.HelperIcon("Launch speed of all emitters, in voxels/s. Speeds above ~31 are capped by the per-tick velocity clamp.", 500);

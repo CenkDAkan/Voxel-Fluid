@@ -110,6 +110,22 @@ namespace NAADF.World.Data
                     }
         }
 
+        // Fills a box (bounds inclusive) with fluid at rest, skipping solid cells
+        public void SeedBox(Point3 min, Point3 max)
+        {
+            solidCache.Clear();
+            for (int z = min.Z; z <= max.Z; z++)
+                for (int y = min.Y; y <= max.Y; y++)
+                    for (int x = min.X; x <= max.X; x++)
+                    {
+                        Point3 pos = new Point3(x, y, z);
+                        if (IsSolid(pos))
+                            continue;
+
+                        grid.SetCell(SparseFluidGrid.Key(pos), new SparseFluidGrid.Cell { fill = 1f });
+                    }
+        }
+
         public void Step(float dt, IReadOnlyList<Source> sources)
         {
             solidCache.Clear();
